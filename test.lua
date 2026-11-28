@@ -66,7 +66,7 @@ local Library do
         or (shortestEdge and shortestEdge > 0 and shortestEdge < 600 and not UserInputService.KeyboardEnabled)
 
     Library = {
-        Build = "mobile-input-20261124.2",
+        Build = "responsive-window-20261129.1",
         Theme =  { },
 
         MenuKeybind = tostring(Enum.KeyCode.RightControl), 
@@ -3398,30 +3398,36 @@ local Library do
                 return trim(tostring(Data.Text or Data.ChangelogText or Data.Body or Data.Content or ""))
             end
 
+            local function filePart(value)
+                return value:gsub("[^%w%._%-]+", "_"):gsub("^_+", ""):gsub("_+$", ""):sub(1, 64)
+            end
+
+            local version = Data.Version ~= nil and tostring(Data.Version) or nil
             local function seenFile()
                 local folder = Library.Folders.Directory .. "/Changelogs"
-                local safe = titleText:gsub("[^%w%._%-]+", "_")
-                safe = safe:gsub("^_+", ""):gsub("_+$", "")
+                local safe = filePart(titleText)
                 if safe == "" then
                     safe = "Changelog"
                 end
-                if #safe > 64 then
-                    safe = safe:sub(1, 64)
-                end
+                if version then safe = safe .. "--" .. filePart(version) end
                 return folder, folder .. "/" .. safe .. ".txt"
             end
 
             local body = changelogBody()
+            local seenValue = version or body
+            local _, seenPath = seenFile()
+            local env = getgenv()
+            if type(env.MentalityUISeenChangelogs) ~= "table" then env.MentalityUISeenChangelogs = {} end
+            local seen = env.MentalityUISeenChangelogs
             local remember = Data.Force ~= true and Data.Always ~= true and Data.Remember ~= false
             if remember then
-                local alreadySeen = false
+                if seen[seenPath] == seenValue then return nil end
+                local alreadySeen
                 pcall(function()
-                    local _, path = seenFile()
-                    if isfile(path) and readfile(path) == body then
-                        alreadySeen = true
-                    end
+                    alreadySeen = isfile(seenPath) and readfile(seenPath) == seenValue
                 end)
                 if alreadySeen then
+                    seen[seenPath] = seenValue
                     return nil
                 end
             end
@@ -4510,6 +4516,7 @@ local Library do
             end
 
             if Data.Remember ~= false then
+                seen[seenPath] = seenValue
                 pcall(function()
                     local folder, path = seenFile()
                     if not isfolder(Library.Folders.Directory) then
@@ -4518,7 +4525,7 @@ local Library do
                     if not isfolder(folder) then
                         makefolder(folder)
                     end
-                    writefile(path, body)
+                    writefile(path, seenValue)
                 end)
             end
 
@@ -4792,7 +4799,7 @@ local Library do
                     Active = true,
                     ZIndex = 3,
                 })
-                header:Connect("InputBegan", function(input)
+                local function startDrag(input)
                     local touch = input.UserInputType == Enum.UserInputType.Touch
                     if drag or (not touch and input.UserInputType ~= Enum.UserInputType.MouseButton1) then return end
                     drag = {
@@ -4800,9 +4807,33 @@ local Library do
                         touch = touch,
                         start = input.Position,
                         position = main.Position,
-                        origin = main.AbsolutePosition - windowHost.AbsolutePosition,
                     }
-                end)
+                end
+                header:Connect("InputBegan", startDrag)
+                if not IsMobile then
+                    Items["MainFrame"]:Connect("InputBegan", function(input)
+                        if drag or input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
+                        if not uiParent or UserInputService:GetFocusedTextBox() then return end
+                        local ok, hits = pcall(function()
+                            return uiParent:GetGuiObjectsAtPosition(input.Position.X, input.Position.Y)
+                        end)
+                        if not ok then return end
+                        for _, hit in ipairs(hits) do
+                            if hit == header.Instance then break end
+                            if hit:IsDescendantOf(main) then
+                                if hit:IsA("ScrollingFrame") then
+                                    local right = hit.AbsolutePosition.X + hit.AbsoluteSize.X
+                                    if hit.AbsoluteCanvasSize.Y > hit.AbsoluteWindowSize.Y and input.Position.X >= right - hit.ScrollBarThickness - 2 then
+                                        return
+                                    end
+                                elseif hit:IsA("GuiButton") or hit:IsA("TextBox") or hit.Active then
+                                    return
+                                end
+                            end
+                        end
+                        startDrag(input)
+                    end)
+                end
                 Library:Connect(UserInputService.InputChanged, function(input)
                     if not drag or not Window.IsOpen then return end
                     if drag.touch and input ~= drag.input then return end
@@ -4810,12 +4841,8 @@ local Library do
                     local movement = input.Position - drag.start
                     if not drag.moved and movement.Magnitude < (drag.touch and 8 or 4) then return end
                     drag.moved = true
-                    local position = drag.origin + Vector2New(movement.X, movement.Y)
-                    local limit = windowHost.AbsoluteSize - main.AbsoluteSize
-                    local delta = Vector2New(MathClamp(position.X, 0, math.max(0, limit.X)),
-                        MathClamp(position.Y, 0, math.max(0, limit.Y))) - drag.origin
                     local base = drag.position
-                    main.Position = UDim2New(base.X.Scale, base.X.Offset + delta.X, base.Y.Scale, base.Y.Offset + delta.Y)
+                    main.Position = UDim2New(base.X.Scale, base.X.Offset + movement.X, base.Y.Scale, base.Y.Offset + movement.Y)
                     if IsMobile then mobileOffset = Vector2New(main.Position.X.Offset, main.Position.Y.Offset) end
                 end)
                 Library:Connect(UserInputService.InputEnded, function(input)
@@ -4825,6 +4852,14 @@ local Library do
                     end
                 end)
                 Library:Connect(UserInputService.WindowFocusReleased, function() drag = nil end)
+
+                function Window:IsWindowOffscreen()
+                    local position = main.AbsolutePosition - windowHost.AbsolutePosition
+                    local size = main.AbsoluteSize
+                    local bounds = windowHost.AbsoluteSize
+                    return position.X + size.X <= 0 or position.Y + size.Y <= 0
+                        or position.X >= bounds.X or position.Y >= bounds.Y
+                end
 
                 do
                     Items["FloatingButton"] = Instances:Create("TextButton", {
@@ -5679,15 +5714,6 @@ local Library do
 
                     local mobileScale = Items["MobileUIScale"].Instance
                     local baseScale, dpiFactor = mobileScale.Scale, 1
-                    local function updateMobileVisibility()
-                        local bounds = windowHost.AbsoluteSize
-                        local topLeft = main.AbsolutePosition - windowHost.AbsolutePosition
-                        local size = main.AbsoluteSize
-                        local remaining = bounds - topLeft - size
-                        main.Visible = Window.IsOpen and size.X > 0 and size.Y > 0
-                            and math.min(topLeft.X, topLeft.Y, remaining.X, remaining.Y) >= -2
-                    end
-
                     function Window:FitMobileWindow(recenter)
                         drag = nil
                         if recenter then mobileOffset = Vector2.zero end
@@ -5705,9 +5731,7 @@ local Library do
                             if preferredWidth > 0 then width = math.min(width, preferredWidth) end
                             if preferredHeight > 0 then height = math.min(height, preferredHeight) end
                         end
-                        local room = (bounds - Vector2New(width, height)) * 0.5
-                        mobileOffset = Vector2New(MathClamp(mobileOffset.X, -room.X, room.X), MathClamp(mobileOffset.Y, -room.Y, room.Y))
-                        local scale = math.min(baseScale * dpiFactor, width / 285, height / 160)
+                        local scale = math.min(baseScale * dpiFactor, width / 285)
                         mobileScale.Scale = scale
                         main.AnchorPoint = Vector2New(0.5, 0.5)
                         main.Position = UDim2New(0.5, mobileOffset.X, 0.5, mobileOffset.Y)
@@ -5735,15 +5759,13 @@ local Library do
                             label.TextXAlignment = Enum.TextXAlignment.Left
                         end
                         Window:SetNavigationOpen(wasNarrow and navigationOpen)
-                        updateMobileVisibility()
+                        main.Visible = Window.IsOpen
                     end
                     function Window:SetMobileDPIScale(factor)
                         dpiFactor = factor
                         self:FitMobileWindow()
                     end
                     Library:Connect(windowHost:GetPropertyChangedSignal("AbsoluteSize"), function() Window:FitMobileWindow() end)
-                    Library:Connect(main:GetPropertyChangedSignal("AbsolutePosition"), updateMobileVisibility)
-                    Library:Connect(main:GetPropertyChangedSignal("AbsoluteSize"), updateMobileVisibility)
                     Window:FitMobileWindow()
                 end
 
@@ -5776,7 +5798,7 @@ local Library do
                 if IsMobile then
                     Window.IsOpen = Bool
                     if Bool then
-                        Window:FitMobileWindow()
+                        Window:FitMobileWindow(Window:IsWindowOffscreen())
                     else
                         Items["MainFrame"].Instance.Visible = false
                         Window:SetNavigationOpen(false)
@@ -5797,7 +5819,12 @@ local Library do
 
                 Debounce = true 
 
-                if Window.IsOpen then 
+                if Window.IsOpen then
+                    if Window:IsWindowOffscreen() then
+                        local frame = Items["MainFrame"].Instance
+                        frame.AnchorPoint = Vector2New(0.5, 0.5)
+                        frame.Position = UDim2New(0.5, 0, 0.5, 0)
+                    end
                     Items["MainFrame"].Instance.Visible = true 
                 elseif Window.SetNavigationOpen then
                     Window:SetNavigationOpen(false)
@@ -6634,23 +6661,20 @@ local Library do
                     BackgroundColor3 = FromRGB(255, 255, 255)
                 })
 
-                local dashboardBody = DashItems["Page"].Instance
-                if IsMobile then
-                    local scroll = Instances:Create("ScrollingFrame", {
-                        Parent = dashboardBody,
-                        Name = "DashboardScroll",
-                        BackgroundTransparency = 1,
-                        BorderSizePixel = 0,
-                        Size = UDim2New(1, 0, 1, 0),
-                        ScrollBarThickness = 4,
-                        ScrollingDirection = Enum.ScrollingDirection.Y,
-                        ScrollingEnabled = true,
-                        Active = true,
-                        ZIndex = 2,
-                    })
-                    scroll:AddToTheme({ ScrollBarImageColor3 = "Accent" })
-                    dashboardBody = scroll.Instance
-                end
+                local scroll = Instances:Create("ScrollingFrame", {
+                    Parent = DashItems["Page"].Instance,
+                    Name = "DashboardScroll",
+                    BackgroundTransparency = 1,
+                    BorderSizePixel = 0,
+                    Size = UDim2New(1, 0, 1, 0),
+                    ScrollBarThickness = 4,
+                    ScrollingDirection = Enum.ScrollingDirection.Y,
+                    Active = true,
+                    ClipsDescendants = true,
+                    ZIndex = 2,
+                })
+                scroll:AddToTheme({ ScrollBarImageColor3 = "Accent" })
+                local dashboardBody = scroll.Instance
 
                 Instances:Create("UIPadding", {
                     Parent = dashboardBody,
@@ -7173,8 +7197,16 @@ local Library do
                     end)
                 end
 
-                DashItems["Sep1"] = Instances:Create("Frame", {
+                local details = Instances:Create("Frame", {
                     Parent = dashboardBody,
+                    Name = "DashboardDetails",
+                    BackgroundTransparency = 1,
+                    Size = UDim2New(1, 0, 0, 0),
+                    ZIndex = 2,
+                }).Instance
+
+                DashItems["Sep1"] = Instances:Create("Frame", {
+                    Parent = details,
                     Name = "\0",
                     BackgroundColor3 = FromRGB(38, 36, 46),
                     Position = UDim2New(0, 0, 0, 196),
@@ -7187,7 +7219,7 @@ local Library do
                 local qaLabelY = 206
                 if #DashPage.Credits > 0 then
                     Instances:Create("TextLabel", {
-                        Parent = dashboardBody,
+                        Parent = details,
                         Name = "\0",
                         FontFace = Library.Fonts.Light,
                         TextColor3 = FromRGB(80, 78, 102),
@@ -7204,7 +7236,7 @@ local Library do
                     })
 
                     local creditsRow = Instances:Create("Frame", {
-                        Parent = dashboardBody,
+                        Parent = details,
                         Name = "\0",
                         BackgroundTransparency = 1,
                         Position = UDim2New(0, 0, 0, 224),
@@ -7246,8 +7278,9 @@ local Library do
                             FontFace = Library.Font,
                             TextColor3 = FromRGB(225, 223, 240),
                             Text = tostring(credit.Name or credit.name or ""),
-                            AutomaticSize = Enum.AutomaticSize.X,
-                            Size = UDim2New(0, 0, 1, 0),
+                            Size = UDim2New(0.42, -4, 1, 0),
+                            TextXAlignment = Enum.TextXAlignment.Left,
+                            TextTruncate = Enum.TextTruncate.AtEnd,
                             BackgroundTransparency = 1,
                             BorderSizePixel = 0,
                             LayoutOrder = 1,
@@ -7261,8 +7294,9 @@ local Library do
                             FontFace = Library.Fonts.Light,
                             TextColor3 = FromRGB(120, 118, 145),
                             Text = tostring(credit.Role or credit.role or ""),
-                            AutomaticSize = Enum.AutomaticSize.X,
-                            Size = UDim2New(0, 0, 1, 0),
+                            Size = UDim2New(0.58, -4, 1, 0),
+                            TextXAlignment = Enum.TextXAlignment.Left,
+                            TextTruncate = Enum.TextTruncate.AtEnd,
                             BackgroundTransparency = 1,
                             BorderSizePixel = 0,
                             LayoutOrder = 2,
@@ -7274,7 +7308,7 @@ local Library do
 
                     qaLabelY = 224 + #DashPage.Credits * 20 + 12
                     DashItems["Sep2"] = Instances:Create("Frame", {
-                        Parent = dashboardBody,
+                        Parent = details,
                         Name = "\0",
                         BackgroundColor3 = FromRGB(38, 36, 46),
                         Position = UDim2New(0, 0, 0, qaLabelY),
@@ -7288,7 +7322,7 @@ local Library do
                 end
 
                 DashItems["QASep"] = Instances:Create("TextLabel", {
-                    Parent = dashboardBody,
+                    Parent = details,
                     Name = "\0",
                     FontFace = Library.Fonts.Light,
                     TextColor3 = FromRGB(80, 78, 102),
@@ -7305,51 +7339,80 @@ local Library do
                 })
 
                 DashItems["QARow"] = Instances:Create("Frame", {
-                    Parent = dashboardBody,
+                    Parent = details,
                     Name = "\0",
                     BackgroundTransparency = 1,
                     Position = UDim2New(0, 0, 0, qaLabelY + 22),
-                    Size = UDim2New(1, 0, 1, -(qaLabelY + 22)),
+                    Size = UDim2New(1, 0, 0, 0),
                     BorderSizePixel = 0,
                     ZIndex = 2,
                     BackgroundColor3 = FromRGB(255, 255, 255)
                 })
 
-                if IsMobile then
-                    local columns, cardHeight, gap = 3, 116, 8
-                    Instances:Create("UIGridLayout", {
-                        Parent = DashItems["QARow"].Instance,
-                        CellSize = UDim2New(1 / columns, -6, 0, cardHeight),
-                        CellPadding = UDim2FromOffset(gap, gap),
-                        FillDirectionMaxCells = columns,
-                        SortOrder = Enum.SortOrder.LayoutOrder,
-                    })
-                    ResizeQuickCards = function()
-                        local rows = math.ceil(#DashPage.QuickAccess / columns)
-                        local height = rows * cardHeight + math.max(0, rows - 1) * gap
-                        DashItems["QARow"].Instance.Size = UDim2New(1, -5, 0, height)
-                        dashboardBody.CanvasSize = UDim2FromOffset(0, qaLabelY + 22 + height + 36)
-                    end
-                    ResizeQuickCards()
-                else
-                    Instances:Create("UIListLayout", {
-                        Parent = DashItems["QARow"].Instance,
-                        FillDirection = Enum.FillDirection.Horizontal,
-                        Padding = UDimNew(0, 10),
-                        SortOrder = Enum.SortOrder.LayoutOrder,
-                    })
-                    ResizeQuickCards = function()
-                        local numCards = #DashPage.QuickAccess
-                        for i, card in DashItems["QACards"] do
-                            card.Instance.Size = UDim2New(1 / numCards, i < numCards and -8 or 0, 1, 0)
-                        end
-                    end
+                local grid = Instances:Create("UIGridLayout", {
+                    Parent = DashItems["QARow"].Instance,
+                    CellPadding = UDim2FromOffset(8, 8),
+                    SortOrder = Enum.SortOrder.LayoutOrder,
+                }).Instance
+                local scaleItem = Window.Items[IsMobile and "MobileUIScale" or "IntroScale"]
+                local scale = typeof(scaleItem) == "Instance" and scaleItem or (scaleItem and scaleItem.Instance)
+                for _, name in { "WelcomeLabel", "HubName", "StatusText", "GameName" } do
+                    local label = DashItems[name].Instance
+                    label.AutomaticSize = Enum.AutomaticSize.None
+                    label.Size = UDim2New(1, 0, 0, label.Size.Y.Offset)
+                    label.TextTruncate = Enum.TextTruncate.AtEnd
                 end
+                DashItems["GameDesc"].Instance.TextTruncate = Enum.TextTruncate.AtEnd
+
+                ResizeQuickCards = function()
+                    local width = math.max(0, dashboardBody.AbsoluteSize.X / (scale and scale.Scale or 1) - 32)
+                    local compact = width < 450
+                    local statHeight = math.max(0, #DashPage.Stats * 23 - 5)
+                    local profile = compact and 66 + statHeight or 114 + statHeight
+                    local heroHeight = compact and 210 + profile or math.max(198, profile)
+                    local offset = heroHeight - 198
+
+                    DashItems["HeroRow"].Instance.Size = UDim2New(1, 0, 0, heroHeight)
+                    LeftCol.Instance.Size = compact and UDim2New(1, 0, 0, 198) or UDim2New(0.57, -8, 0, 198)
+                    RightCol.Instance.Position = compact and UDim2FromOffset(0, 210) or UDim2New(0.59, 0, 0, 0)
+                    RightCol.Instance.Size = UDim2New(compact and 1 or 0.41, 0, 0, profile)
+                    DashItems["HubName"].Instance.TextSize = compact and 24 or 30
+                    DashItems["GameName"].Instance.TextSize = compact and 18 or 22
+                    DashItems["Sep1"].Instance.Size = UDim2New(compact and 1 or 0.59, compact and 0 or -12, 0, 1)
+
+                    local avatar = DashItems["AvatarRing"].Instance
+                    local badge = DashItems["Badge"].Instance
+                    local playerName = DashItems["PlayerName"].Instance
+                    avatar.AnchorPoint = Vector2New(compact and 0 or 1, 0)
+                    avatar.Position = UDim2New(compact and 0 or 1, 0, 0, 0)
+                    badge.AnchorPoint = avatar.AnchorPoint
+                    badge.Position = UDim2New(compact and 0 or 1, compact and 70 or 0, 0, compact and 30 or 86)
+                    playerName.AnchorPoint = avatar.AnchorPoint
+                    playerName.AutomaticSize = Enum.AutomaticSize.None
+                    playerName.Size = UDim2New(1, compact and -70 or 0, 0, 18)
+                    playerName.Position = UDim2New(compact and 0 or 1, compact and 70 or 0, 0, compact and 6 or 64)
+                    playerName.TextXAlignment = compact and Enum.TextXAlignment.Left or Enum.TextXAlignment.Right
+                    playerName.TextTruncate = Enum.TextTruncate.AtEnd
+                    DashItems["StatsContainer"].Instance.Position = UDim2New(1, 0, 0, compact and 66 or 114)
+
+                    local gap, cardHeight = 8, 116
+                    local maxColumns = IsMobile and 3 or 6
+                    local columns = math.clamp(math.floor((width + gap) / (96 + gap)), 1, maxColumns)
+                    columns = math.min(columns, math.max(1, #DashPage.QuickAccess))
+                    local rows = math.ceil(#DashPage.QuickAccess / columns)
+                    local height = rows * cardHeight + math.max(0, rows - 1) * gap
+                    grid.FillDirectionMaxCells = columns
+                    grid.CellSize = UDim2New(1 / columns, -gap * (columns - 1) / columns - 1, 0, cardHeight)
+                    details.Position = UDim2FromOffset(0, offset)
+                    details.Size = UDim2New(1, 0, 0, qaLabelY + 22 + height)
+                    DashItems["QARow"].Instance.Size = UDim2New(1, 0, 0, height)
+                    dashboardBody.CanvasSize = UDim2FromOffset(0, offset + qaLabelY + 22 + height + 36)
+                end
+                Library:Connect(dashboardBody:GetPropertyChangedSignal("AbsoluteSize"), ResizeQuickCards)
 
                 DashItems["QACards"] = {}
 
                 AddQuickCard = function(CardData, Index)
-                    local numCards = #DashPage.QuickAccess
                     local card = Instances:Create("TextButton", {
                         Parent = DashItems["QARow"].Instance,
                         Name = "\0",
@@ -7357,7 +7420,7 @@ local Library do
                         Text = "",
                         BackgroundColor3 = FromRGB(22, 21, 26),
                         BorderSizePixel = 0,
-                        Size = UDim2New(1 / numCards, Index < numCards and -8 or 0, 1, 0),
+                        LayoutOrder = Index,
                         ZIndex = 2,
                         BackgroundTransparency = 0
                     })  card:AddToTheme({BackgroundColor3 = "Section Background 2"})
@@ -7402,6 +7465,7 @@ local Library do
                         FontFace = Library.Font,
                         TextColor3 = FromRGB(225, 224, 240),
                         Text = CardData.Name or "Tab",
+                        TextTruncate = Enum.TextTruncate.AtEnd,
                         Size = UDim2New(1, -20, 0, 18),
                         BackgroundTransparency = 1,
                         AnchorPoint = Vector2New(0.5, 0),
@@ -7459,6 +7523,7 @@ local Library do
                 for i, CardData in DashPage.QuickAccess do
                     AddQuickCard(CardData, i)
                 end
+                ResizeQuickCards()
 
                 DashPage.Items = DashItems
             end
@@ -11936,24 +12001,26 @@ Library.Sections.StatCard = function(self, Data)
                 end
             })
 
-            UISection:Dropdown({
-                Name = "Theme",
-                Flag = "LibraryTheme",
-                Items = Library:ListPaletteNames(),
-                Default = Library._themeName or "Default",
-                Search = true,
-                Size = 180,
-                OptionHolderSize = 200,
-                Callback = function(Value)
-                    if Library._suppressThemeUi or Library._applyingPalette then
-                        return
+            if not Options.HideThemeSelector then
+                UISection:Dropdown({
+                    Name = "Theme",
+                    Flag = "LibraryTheme",
+                    Items = Library:ListPaletteNames(),
+                    Default = Library._themeName or "Default",
+                    Search = true,
+                    Size = 180,
+                    OptionHolderSize = 200,
+                    Callback = function(Value)
+                        if Library._suppressThemeUi or Library._applyingPalette then
+                            return
+                        end
+                        local Palette = Library.Palettes[Value]
+                        if Palette then
+                            Library:ApplyPalette(Palette, Value)
+                        end
                     end
-                    local Palette = Library.Palettes[Value]
-                    if Palette then
-                        Library:ApplyPalette(Palette, Value)
-                    end
-                end
-            })
+                })
+            end
 
             UISection:Dropdown({
                 Name = "Font weight",
@@ -12068,21 +12135,11 @@ Library.Sections.StatCard = function(self, Data)
                         end
                     })
                 end
-                KeybindSection:Toggle({
-                    Name = "Enable Menu Keybind",
-                    Flag = "MenuKeybindEnabled",
-                    Default = true,
-                    Tooltip = "When off, the Toggle UI keybind will not work.",
-                    Callback = function(v) end
-                })
                 KeybindSection:Keybind({
                     Name = "Toggle UI",
                     Flag = "MenuBind",
                     Default = Enum.KeyCode.RightControl,
                     Callback = function()
-                        if Library.Flags.MenuKeybindEnabled == false then
-                            return
-                        end
                         local now = tick()
                         if Library._lastMenuToggleAt and (now - Library._lastMenuToggleAt) < 0.2 then
                             return
