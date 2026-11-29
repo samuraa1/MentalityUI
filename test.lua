@@ -66,7 +66,7 @@ local Library do
         or (shortestEdge and shortestEdge > 0 and shortestEdge < 600 and not UserInputService.KeyboardEnabled)
 
     Library = {
-        Build = "responsive-window-20261129.1",
+        Build = "responsive-window-20261129.3",
         Theme =  { },
 
         MenuKeybind = tostring(Enum.KeyCode.RightControl), 
@@ -408,6 +408,27 @@ local Library do
         end
     end
 
+    local dragTweenInfo = TweenInfo.new(0.09, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+
+    local function positionTween(gui)
+        local active, target
+        local function stop()
+            if active then
+                active:Cancel()
+                active:Destroy()
+                active, target = nil, nil
+            end
+        end
+        Library:OnUnload(stop)
+        return function(position)
+            if target == position then return end
+            stop()
+            target = position
+            active = TweenService:Create(gui, dragTweenInfo, { Position = position })
+            active:Play()
+        end, stop
+    end
+
     -- Instances
     local Instances = { } do
         Instances.__index = Instances
@@ -571,69 +592,45 @@ local Library do
             return Dragging
         end
 
-        Instances.MakeDraggableLerp = function(self, lerpK)
-            if not self.Instance then
-                return
-            end
-            lerpK = lerpK or 0.22
+        Instances.MakeDraggableTween = function(self)
             local Gui = self.Instance
-            local Dragging = false
-            local GrabScreenOffset = nil
-            local InputChanged
-
-            local function setPositionFromAbsolute(targetAbsX, targetAbsY)
-                local parent = Gui.Parent
-                if not parent then return end
-                local pap = parent.AbsolutePosition
-                local psz = parent.AbsoluteSize
-                local gs = Gui.AbsoluteSize
-                local ap = Gui.AnchorPoint
-                local nx = MathClamp(targetAbsX, pap.X, pap.X + MathMax(0, psz.X - gs.X))
-                local ny = MathClamp(targetAbsY, pap.Y, pap.Y + MathMax(0, psz.Y - gs.Y))
-                Gui.Position = UDim2FromOffset(nx - pap.X + ap.X * gs.X, ny - pap.Y + ap.Y * gs.Y)
-            end
+            if not Gui then return end
+            local move, stop = positionTween(Gui)
+            local grab, grabOffset
 
             self:Connect("InputBegan", function(Input)
-                if Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch then
-                    Dragging = true
-                    local mouse = UserInputService:GetMouseLocation()
-                    local gAp = Gui.AbsolutePosition
-                    GrabScreenOffset = Vector2.new(mouse.X - gAp.X, mouse.Y - gAp.Y)
-                    if InputChanged then
-                        return
-                    end
-                    InputChanged = Input.Changed:Connect(function()
-                        if Input.UserInputState == Enum.UserInputState.End then
-                            Dragging = false
-                            GrabScreenOffset = nil
-                            InputChanged:Disconnect()
-                            InputChanged = nil
-                        end
-                    end)
-                end
+                local kind = Input.UserInputType
+                if grab or (kind ~= Enum.UserInputType.MouseButton1 and kind ~= Enum.UserInputType.Touch) then return end
+                stop()
+                grab = Input
+                grabOffset = Vector2New(Input.Position.X, Input.Position.Y) - Gui.AbsolutePosition
             end)
 
-            Library:Connect(RunService.RenderStepped, function(dt)
-                if not Dragging or not GrabScreenOffset then
+            Library:Connect(UserInputService.InputChanged, function(Input)
+                if not grab or not Gui.Visible then return end
+                if grab.UserInputType == Enum.UserInputType.Touch then
+                    if Input ~= grab then return end
+                elseif Input.UserInputType ~= Enum.UserInputType.MouseMovement then
                     return
                 end
-                local mouse = UserInputService:GetMouseLocation()
-                local wantX = mouse.X - GrabScreenOffset.X
-                local wantY = mouse.Y - GrabScreenOffset.Y
                 local parent = Gui.Parent
                 if not parent then return end
-                local pap = parent.AbsolutePosition
+                local want = Vector2New(Input.Position.X, Input.Position.Y) - grabOffset - parent.AbsolutePosition
                 local psz = parent.AbsoluteSize
                 local gs = Gui.AbsoluteSize
                 local ap = Gui.AnchorPoint
-                local nx = MathClamp(wantX, pap.X, pap.X + MathMax(0, psz.X - gs.X))
-                local ny = MathClamp(wantY, pap.Y, pap.Y + MathMax(0, psz.Y - gs.Y))
-                local tx = nx - pap.X + ap.X * gs.X
-                local ty = ny - pap.Y + ap.Y * gs.Y
-                local cur = Gui.Position
-                local cx, cy = cur.X.Offset, cur.Y.Offset
-                local a = MathClamp(lerpK * (1 / math.max(dt, 1 / 240)), 0.02, 0.22)
-                Gui.Position = UDim2FromOffset(cx + (tx - cx) * a, cy + (ty - cy) * a)
+                local x = MathClamp(want.X, 0, MathMax(0, psz.X - gs.X))
+                local y = MathClamp(want.Y, 0, MathMax(0, psz.Y - gs.Y))
+                move(UDim2FromOffset(x + ap.X * gs.X, y + ap.Y * gs.Y))
+            end)
+            Library:Connect(UserInputService.InputEnded, function(Input)
+                if grab and (Input == grab or (grab.UserInputType == Enum.UserInputType.MouseButton1
+                    and Input.UserInputType == Enum.UserInputType.MouseButton1)) then
+                    grab = nil
+                end
+            end)
+            Library:Connect(UserInputService.WindowFocusReleased, function()
+                grab = nil
             end)
         end
 
@@ -1055,6 +1052,7 @@ local Library do
     Library.Unload = function(self)
         if self._unloaded then return end
         self._unloaded = true
+        if self._whatsNew then self._whatsNew.Destroy() end
         for i = #self._unloadCallbacks, 1, -1 do pcall(self._unloadCallbacks[i]) end
         table.clear(self._unloadCallbacks)
         if self.SetWinter then pcall(self.SetWinter, self, false) end
@@ -1419,6 +1417,32 @@ local Library do
         end
     end
 
+    local function winterPiece(parent, x, y, width, height, color, rotation)
+        local piece = InstanceNew("Frame")
+        piece.AnchorPoint = Vector2New(0.5, 0.5)
+        piece.Position = UDim2New(x, 0, y, 0)
+        piece.Size = UDim2New(width, 0, height, 0)
+        piece.BackgroundColor3 = color
+        piece.BorderSizePixel = 0
+        piece.Rotation = rotation or 0
+        piece.Interactable = false
+        piece.ZIndex = parent.ZIndex
+        piece.Parent = parent
+        return piece
+    end
+
+    local function winterTree(tree)
+        local pieces = {}
+        local evergreen = FromRGB(72, 194, 149)
+        local frosted = FromRGB(158, 234, 217)
+        for row, width in ipairs({ 2, 4, 6, 7, 10, 13 }) do
+            pieces[#pieces + 1] = winterPiece(tree, 0.5, (2 * row + 1) / 16, width / 16, 2 / 16,
+                row % 2 == 0 and evergreen or frosted)
+        end
+        pieces[#pieces + 1] = winterPiece(tree, 0.5, 15 / 16, 3 / 16, 2 / 16, FromRGB(222, 166, 110))
+        return pieces
+    end
+
     Library.SetWinter = function(self, enabled)
         local state = self._winter
         if not enabled then
@@ -1426,6 +1450,7 @@ local Library do
             if state.conn then state.conn:Disconnect(); state.conn = nil end
             if state.layer then state.layer:Destroy(); state.layer = nil end
             table.clear(state.flakes)
+            if self.MainWindow and self.MainWindow.UpdateWinterTitle then self.MainWindow:UpdateWinterTitle() end
             return
         end
 
@@ -1434,9 +1459,10 @@ local Library do
         if state.layer and state.layer.Parent == main and state.conn then return end
         self:SetWinter(false)
         state.on = true
+        if self.MainWindow and self.MainWindow.UpdateWinterTitle then self.MainWindow:UpdateWinterTitle() end
 
         local layer = InstanceNew("Frame")
-        layer.Name = "WinterSnow"
+        layer.Name = "WinterDecorations"
         layer.Size = UDim2New(1, 0, 1, 0)
         layer.BackgroundTransparency = 1
         layer.ClipsDescendants = true
@@ -1469,7 +1495,6 @@ local Library do
         gradient.Parent = trim
 
         local spawnIn = 0
-        local symbols = { "❄", "❅", "·", "·" }
         local maxFlakes = IsMobile and 8 or 16
         local uiScale = main:FindFirstChildOfClass("UIScale")
         state.conn = RunService.Heartbeat:Connect(function(dt)
@@ -1482,20 +1507,19 @@ local Library do
             spawnIn -= dt
             if spawnIn <= 0 and #state.flakes < maxFlakes then
                 spawnIn = IsMobile and 0.8 or 0.48
-                local flake = InstanceNew("TextLabel")
-                flake.Text = symbols[math.random(1, #symbols)]
-                flake.TextColor3 = FromRGB(215, 241, 255)
-                local opacity = math.random(13, 26) / 100
-                flake.TextTransparency = 1
-                flake.TextSize = math.random(9, 17)
-                flake.BackgroundTransparency = 1
-                flake.Size = UDim2FromOffset(24, 24)
-                flake.Active = false
-                flake.Interactable = false
-                flake.ZIndex = 31
-                flake.Parent = layer
+                local tree = InstanceNew("Frame")
+                local size = math.random(13, 22)
+                local opacity = math.random(24, 44) / 100
+                tree.AnchorPoint = Vector2New(0.5, 0)
+                tree.BackgroundTransparency = 1
+                tree.Size = UDim2FromOffset(size, size)
+                tree.Interactable = false
+                tree.ZIndex = 31
+                local pieces = winterTree(tree)
+                for _, piece in ipairs(pieces) do piece.BackgroundTransparency = 1 end
+                tree.Parent = layer
                 table.insert(state.flakes, {
-                    object = flake, x = math.random(),
+                    object = tree, pieces = pieces, x = math.random(),
                     y = -24, speed = math.random(19, 38), phase = math.random() * 6.28, opacity = opacity,
                 })
             end
@@ -1504,8 +1528,9 @@ local Library do
                 local flake = state.flakes[i]
                 flake.y += flake.speed * dt
                 flake.phase += dt
-                flake.object.Position = UDim2New(flake.x, MathSin(flake.phase) * 10 - 12, 0, flake.y)
-                flake.object.TextTransparency = 1 - flake.opacity * MathClamp(math.min(flake.y + 24, height - flake.y + 24) / 65, 0, 1)
+                flake.object.Position = UDim2New(flake.x, MathSin(flake.phase) * 10, 0, flake.y)
+                local transparency = 1 - flake.opacity * MathClamp(math.min(flake.y + 24, height - flake.y + 24) / 65, 0, 1)
+                for _, piece in ipairs(flake.pieces) do piece.BackgroundTransparency = transparency end
                 flake.object.Rotation = MathSin(flake.phase) * 20
                 if flake.y > height + 24 then
                     flake.object:Destroy()
@@ -2652,7 +2677,7 @@ local Library do
                     BackgroundColor3 = FromRGB(27, 25, 29)
                 })  Items["KeybindsList"]:AddToTheme({BackgroundColor3 = "Section Background"})
 
-                Items["KeybindsList"]:MakeDraggableLerp(0.05)
+                Items["KeybindsList"]:MakeDraggableTween()
                 
                 Instances:Create("UICorner", {
                     Parent = Items["KeybindsList"].Instance,
@@ -2708,6 +2733,7 @@ local Library do
                     TextSize = 15,
                     BackgroundColor3 = FromRGB(255, 255, 255)
                 })  Items["Title"]:AddToTheme({TextColor3 = "Text"})
+
                 
                 Instances:Create("UICorner", {
                     Parent = Items["Top"].Instance,
@@ -4540,6 +4566,308 @@ local Library do
 
         Library.ShowChangelog = Library.Changelog
 
+        -- Steps can supply compact Cards and a Visual(parent, ui) renderer with step-scoped resources.
+        Library.WhatsNew = function(self, window, spec)
+            local host = window and window.Items and window.Items.MainFrame and window.Items.MainFrame.Instance
+            local steps = type(spec) == "table" and spec.Steps
+            if self._unloaded or not host or not host.Parent or not host.Visible or not window.IsOpen
+                or type(steps) ~= "table" or #steps == 0 then return nil end
+            if self._whatsNew then self._whatsNew.Destroy() end
+
+            local shell = { connections = {}, themed = {}, tweens = {} }
+            local stepScope, page, columns, copy, visual
+            local index, nextInput = 1, 0
+            local closed = false
+            local api = { Window = window }
+
+            local function create(scope, parent, class, properties, theme)
+                local element = InstanceNew(class)
+                if element:IsA("GuiObject") then
+                    element.ZIndex = parent.ZIndex + 1
+                    element.BorderSizePixel = 0
+                end
+                for key, value in pairs(properties) do element[key] = value end
+                if theme then
+                    self:AddToTheme({ Instance = element }, theme)
+                    scope.themed[element] = true
+                end
+                element.Parent = parent
+                return element
+            end
+
+            local function connect(scope, signal, callback)
+                table.insert(scope.connections, signal:Connect(callback))
+            end
+
+            local function animate(scope, element, duration, goals)
+                local previous = scope.tweens[element]
+                if previous then previous:Cancel(); previous:Destroy() end
+                local tween = TweenService:Create(element, TweenInfo.new(duration, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), goals)
+                scope.tweens[element] = tween
+                tween:Play()
+            end
+
+            local function clear(scope)
+                for _, connection in ipairs(scope.connections) do connection:Disconnect() end
+                for _, tween in pairs(scope.tweens) do tween:Cancel(); tween:Destroy() end
+                for item in pairs(scope.themed) do self.ThemeMap[item] = nil end
+                local items = self.ThemeItems
+                local kept = 0
+                for _, entry in ipairs(items) do
+                    if not scope.themed[entry.Item] then
+                        kept += 1
+                        items[kept] = entry
+                    end
+                end
+                for i = #items, kept + 1, -1 do items[i] = nil end
+                table.clear(scope.connections)
+                table.clear(scope.tweens)
+                table.clear(scope.themed)
+            end
+
+            local function round(scope, parent, radius)
+                create(scope, parent, "UICorner", { CornerRadius = UDimNew(0, radius) })
+            end
+
+            local function frame(scope, parent, name, theme)
+                return create(scope, parent, "Frame", { Name = name, BackgroundTransparency = theme and 0 or 1 },
+                    theme and { BackgroundColor3 = theme })
+            end
+
+            local function label(scope, parent, text, size, medium)
+                return create(scope, parent, "TextLabel", {
+                    Text = text, TextSize = size, FontFace = medium and self.Fonts.Medium or self.Font,
+                    BackgroundTransparency = 1, TextXAlignment = Enum.TextXAlignment.Left,
+                    TextYAlignment = Enum.TextYAlignment.Center, TextWrapped = true,
+                }, { TextColor3 = "Text" })
+            end
+
+            local function list(scope, parent, gap)
+                return create(scope, parent, "UIListLayout", {
+                    Padding = UDimNew(0, gap), SortOrder = Enum.SortOrder.LayoutOrder,
+                })
+            end
+
+            local function button(scope, parent, name, primary, callback)
+                local control = create(scope, parent, "TextButton", {
+                    Name = name, Text = name, TextSize = 14, FontFace = self.Fonts.Medium,
+                    AutoButtonColor = true, Selectable = true,
+                }, {
+                    BackgroundColor3 = primary and "Accent" or "Element",
+                    TextColor3 = primary and function()
+                        local color = self.Theme.Accent
+                        return color.R * 0.213 + color.G * 0.715 + color.B * 0.072 > 0.56
+                            and FromRGB(14, 20, 29) or FromRGB(255, 255, 255)
+                    end or "Text",
+                })
+                round(scope, control, 8)
+                connect(scope, control.Activated, callback)
+                return control
+            end
+
+            local layer = create(shell, host, "TextButton", {
+                Name = "WhatsNewOverlay", Size = UDim2New(1, 0, 1, 0), Text = "", Active = true,
+                Selectable = false, AutoButtonColor = false, ZIndex = 100600,
+                BackgroundColor3 = FromRGB(6, 10, 16), BackgroundTransparency = 1,
+            })
+            local panel = frame(shell, layer, "WhatsNewPanel", "Background")
+            panel.Active, panel.ClipsDescendants = true, true
+            panel.AnchorPoint, panel.Position = Vector2New(0.5, 0.5), UDim2New(0.5, 0, 0.5, 0)
+            round(shell, panel, 14)
+            create(shell, panel, "UIStroke", { Thickness = 1, Transparency = 0.36 }, { Color = "Outline" })
+            local highlight = frame(shell, panel, "Highlight", "Accent")
+            highlight.Size = UDim2New(1, 0, 0, 2)
+            create(shell, highlight, "UIGradient", {
+                Transparency = NumberSequence.new({
+                    NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.3, 0.15),
+                    NumberSequenceKeypoint.new(0.7, 0.15), NumberSequenceKeypoint.new(1, 1),
+                }),
+            })
+            local scale = create(shell, panel, "UIScale", { Scale = 0.97 })
+            local header = label(shell, panel, spec.Title or "What's New", 15, true)
+            local body = create(shell, panel, "ScrollingFrame", {
+                Name = "WhatsNewContent", BackgroundTransparency = 1, ScrollBarThickness = 3,
+                CanvasSize = UDim2FromOffset(0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+                ScrollingDirection = Enum.ScrollingDirection.Y, ClipsDescendants = true, Active = true,
+            }, { ScrollBarImageColor3 = "Accent" })
+            local footer = frame(shell, panel, "WhatsNewFooter")
+            local indicator = label(shell, footer, "", 12, false)
+            indicator.Name, indicator.TextXAlignment = "StepIndicator", Enum.TextXAlignment.Right
+            local rail = frame(shell, footer, "Progress")
+            local progress = {}
+            for i = 1, #steps do
+                local track = frame(shell, rail, "Step", function()
+                    return self.Theme.Outline:Lerp(self.Theme.Accent, 0.16)
+                end)
+                track.Position = UDim2New((i - 1) / #steps, 0, 0, 0)
+                track.Size = UDim2New(1 / #steps, -4, 1, 0)
+                round(shell, track, 3)
+                local fill = frame(shell, track, "Fill", "Accent")
+                fill.Size = UDim2New(0, 0, 1, 0)
+                round(shell, fill, 3)
+                progress[i] = fill
+            end
+
+            local function destroy(layerIsDestroying)
+                if closed then return end
+                closed = true
+                if self._whatsNew == api then self._whatsNew = nil end
+                if stepScope then clear(stepScope) end
+                clear(shell)
+                if not layerIsDestroying then layer:Destroy() end
+            end
+
+            function api.Destroy() destroy(false) end
+            function api.IsOpen() return not closed end
+
+            local function exit(reason)
+                if closed then return end
+                api.Destroy()
+                if type(spec.OnClose) == "function" then self:SafeCall(spec.OnClose, reason) end
+            end
+
+            local skip = button(shell, panel, "Skip", false, function() exit("skip") end)
+            skip.AnchorPoint = Vector2New(1, 0)
+            local render
+            local back = button(shell, footer, "Back", false, function() render(index - 1) end)
+            local nextButton = button(shell, footer, "Next", true, function()
+                if os.clock() < nextInput then return end
+                if index == #steps then exit("done") else render(index + 1) end
+            end)
+            nextButton.AnchorPoint = Vector2New(1, 0)
+            local action = button(shell, footer, spec.ActionText or "Open", false, function() exit("action") end)
+            action.AnchorPoint = Vector2New(1, 0)
+
+            local function fit()
+                local uiScale = host:FindFirstChildOfClass("UIScale")
+                local bounds = host.AbsoluteSize / (uiScale and math.max(uiScale.Scale, 0.01) or 1)
+                local width = math.max(1, math.min(760, bounds.X - 20))
+                local height = math.max(1, math.min(440, bounds.Y - 16))
+                local compact = width < 550
+                local pad = compact and 12 or 20
+                local rowHeight = 48
+                local buttonWidth = compact and 63 or 91
+                local actionWidth = compact and 98 or 119
+                local stackActions = action.Visible and width - pad * 2 < buttonWidth * 2 + actionWidth + 12
+                local footerHeight = stackActions and 122 or 72
+                panel.Size = UDim2FromOffset(width, height)
+                header.Position, header.Size = UDim2FromOffset(pad, 5), UDim2New(1, -2 * pad - 68, 0, 44)
+                skip.Position, skip.Size = UDim2New(1, -pad, 0, 4), UDim2FromOffset(62, rowHeight)
+                body.Position = UDim2FromOffset(pad, 57)
+                body.Size = UDim2New(1, -2 * pad, 0, math.max(1, height - footerHeight - 70))
+                footer.Position, footer.Size = UDim2New(0, pad, 1, -footerHeight - 7), UDim2New(1, -2 * pad, 0, footerHeight)
+                indicator.Position, indicator.Size = UDim2New(1, -76, 0, 0), UDim2FromOffset(76, 16)
+                rail.Position, rail.Size = UDim2FromOffset(0, 6), UDim2New(1, -86, 0, 4)
+                local y = stackActions and 73 or 21
+                back.Position, back.Size = UDim2FromOffset(0, y), UDim2FromOffset(buttonWidth, rowHeight)
+                nextButton.Position, nextButton.Size = UDim2New(1, 0, 0, y), UDim2FromOffset(buttonWidth, rowHeight)
+                action.Position = UDim2New(1, stackActions and 0 or -buttonWidth - 6, 0, 21)
+                action.Size = stackActions and UDim2New(1, 0, 0, rowHeight) or UDim2FromOffset(actionWidth, rowHeight)
+                if not page then return end
+                columns.FillDirection = compact and Enum.FillDirection.Vertical or Enum.FillDirection.Horizontal
+                columns.VerticalAlignment = compact and Enum.VerticalAlignment.Top or Enum.VerticalAlignment.Center
+                copy.Size = visual and not compact and UDim2New(0.5, -7, 0, 0) or UDim2New(1, 0, 0, 0)
+                if visual then
+                    local cards = steps[index].Cards
+                    local visualHeight = cards and math.max(0, #cards * 53 - 6)
+                        or (compact and (height < 290 and 140 or 158) or 240)
+                    visual.Size = compact and UDim2New(1, 0, 0, visualHeight) or UDim2New(0.5, -7, 0, visualHeight)
+                end
+            end
+
+            render = function(target, initial)
+                if closed or not window.IsOpen or target < 1 or target > #steps or os.clock() < nextInput then return end
+                local direction = target < index and -1 or 1
+                local step = steps[target]
+                index, nextInput = target, math.huge
+                if stepScope then clear(stepScope); page:Destroy() end
+                local scope = { connections = {}, themed = {}, tweens = {} }
+                stepScope, visual = scope, nil
+                page = frame(scope, body, "StepBody")
+                page.Size, page.AutomaticSize = UDim2New(1, -6, 0, 0), Enum.AutomaticSize.Y
+                columns = list(scope, page, 14)
+                copy = frame(scope, page, "Copy")
+                copy.LayoutOrder, copy.AutomaticSize = 1, Enum.AutomaticSize.Y
+                list(scope, copy, 10)
+
+                local title = label(scope, copy, step.Title, 25, true)
+                title.Name, title.LayoutOrder = "StepTitle", 1
+                title.Size, title.AutomaticSize = UDim2New(1, 0, 0, 0), Enum.AutomaticSize.Y
+                local summary = label(scope, copy, step.Text, 15, false)
+                summary.LayoutOrder, summary.TextTransparency = 2, 0.12
+                summary.Size, summary.AutomaticSize = UDim2New(1, 0, 0, 0), Enum.AutomaticSize.Y
+                if step.LinkText then
+                    local link = button(scope, copy, step.LinkText, false, function() exit("link") end)
+                    link.LayoutOrder, link.Size = 3, UDim2FromOffset(136, 48)
+                end
+
+                if step.Visual or step.Cards then
+                    visual = frame(scope, page, "Visual")
+                    visual.LayoutOrder = 2
+                    if step.Visual then
+                        self:SafeCall(step.Visual, visual, {
+                            Create = function(parent, class, properties, theme) return create(scope, parent, class, properties, theme) end,
+                            On = function(signal, callback) connect(scope, signal, callback) end,
+                            Animate = function(item, duration, goals) animate(scope, item, duration, goals) end,
+                            Theme = self.Theme,
+                        })
+                    else
+                        local cards = list(scope, visual, 6)
+                        cards.FillDirection = Enum.FillDirection.Vertical
+                        for i, data in ipairs(step.Cards) do
+                            local card = frame(scope, visual, data.Title, "Element")
+                            card.LayoutOrder, card.Size = i, UDim2New(1, 0, 0, 47)
+                            round(scope, card, 8)
+                            local icon = create(scope, card, "ImageLabel", {
+                                BackgroundTransparency = 1, Position = UDim2FromOffset(11, 13), Size = UDim2FromOffset(21, 21),
+                            }, { ImageColor3 = "Accent" })
+                            self:SetIcon(icon, data.Icon)
+                            local name = label(scope, card, data.Title, 13, true)
+                            name.Position, name.Size = UDim2FromOffset(41, 4), UDim2New(1, -47, 0, 17)
+                            local note = label(scope, card, data.Text, 12, false)
+                            note.Position, note.Size = UDim2FromOffset(41, 21), UDim2New(1, -47, 0, 22)
+                            note.TextTransparency = 0.18
+                        end
+                    end
+                end
+
+                local last = index == #steps
+                back.Interactable, back.Selectable = index > 1, index > 1
+                back.TextTransparency = index > 1 and 0 or 0.53
+                action.Visible = last and spec.ActionText ~= nil
+                nextButton.Text = last and "Done" or "Next"
+                nextButton.Name = nextButton.Text
+                indicator.Text = ("Step %d of %d"):format(index, #steps)
+                for i, fill in ipairs(progress) do
+                    local size = UDim2New(i <= index and 1 or 0, 0, 1, 0)
+                    if fill.Size ~= size then animate(shell, fill, 0.19, { Size = size }) end
+                end
+                fit()
+                body.CanvasPosition = Vector2.zero
+                page.Position = UDim2FromOffset(initial and 0 or 12 * direction, 0)
+                if not initial then
+                    title.TextTransparency = 0.42
+                    animate(scope, title, 0.2, { TextTransparency = 0 })
+                    animate(scope, page, 0.21, { Position = UDim2FromOffset(0, 0) })
+                end
+                nextInput = initial and 0 or os.clock() + 0.21
+            end
+
+            self._whatsNew = api
+            connect(shell, layer.Destroying, function() destroy(true) end)
+            connect(shell, host:GetPropertyChangedSignal("AbsoluteSize"), fit)
+            connect(shell, host:GetPropertyChangedSignal("Visible"), function()
+                if not host.Visible then api.Destroy() end
+            end)
+            connect(shell, UserInputService.InputBegan, function(input)
+                if input.KeyCode == Enum.KeyCode.Escape then exit("dismiss") end
+            end)
+            render(1, true)
+            animate(shell, layer, 0.22, { BackgroundTransparency = 0.44 })
+            animate(shell, scale, 0.26, { Scale = 1 })
+            return api
+        end
+
         Library.CreateChangelogDialog = function(self, Data)
             if self ~= Library then
                 Data = self
@@ -4657,6 +4985,8 @@ local Library do
                     Items["IntroScale"].Parent = Items["MainFrame"].Instance
                 end
 
+                local main = Items["MainFrame"].Instance
+                local moveMain, stopMainMotion = positionTween(main)
                 Library.MainFrame = Items["MainFrame"]
                 Library.MainWindow = Window
                 if not IsMobile then
@@ -4713,6 +5043,7 @@ local Library do
 
                     Items["ResizeCorner"]:Connect("InputBegan", function(Input)
                         if Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch then
+                            stopMainMotion()
                             CornerResizing = true
                             CornerStartMouse = UserInputService:GetMouseLocation()
                             CornerStartSize = Vector2New(Items["MainFrame"].Instance.AbsoluteSize.X, Items["MainFrame"].Instance.AbsoluteSize.Y)
@@ -4788,8 +5119,12 @@ local Library do
                     ZIndex = 2,
                 })  Items["LeftTabsScroll"]:AddToTheme({ScrollBarImageColor3 = "Accent"})
 
-                local main = Items["MainFrame"].Instance
                 local drag, mobileOffset = nil, Vector2.zero
+                local function cancelWindowDrag()
+                    drag = nil
+                    stopMainMotion()
+                end
+                Window.CancelDrag = cancelWindowDrag
                 local header = Instances:Create("Frame", {
                     Parent = main,
                     Name = "WindowDragHandle",
@@ -4801,7 +5136,8 @@ local Library do
                 })
                 local function startDrag(input)
                     local touch = input.UserInputType == Enum.UserInputType.Touch
-                    if drag or (not touch and input.UserInputType ~= Enum.UserInputType.MouseButton1) then return end
+                    if drag or not Window.IsOpen or (not touch and input.UserInputType ~= Enum.UserInputType.MouseButton1) then return end
+                    stopMainMotion()
                     drag = {
                         input = input,
                         touch = touch,
@@ -4842,8 +5178,9 @@ local Library do
                     if not drag.moved and movement.Magnitude < (drag.touch and 8 or 4) then return end
                     drag.moved = true
                     local base = drag.position
-                    main.Position = UDim2New(base.X.Scale, base.X.Offset + movement.X, base.Y.Scale, base.Y.Offset + movement.Y)
-                    if IsMobile then mobileOffset = Vector2New(main.Position.X.Offset, main.Position.Y.Offset) end
+                    local x, y = base.X.Offset + movement.X, base.Y.Offset + movement.Y
+                    moveMain(UDim2New(base.X.Scale, x, base.Y.Scale, y))
+                    if IsMobile then mobileOffset = Vector2New(x, y) end
                 end)
                 Library:Connect(UserInputService.InputEnded, function(input)
                     if drag and (input == drag.input
@@ -4851,7 +5188,10 @@ local Library do
                         drag = nil
                     end
                 end)
-                Library:Connect(UserInputService.WindowFocusReleased, function() drag = nil end)
+                Library:Connect(UserInputService.WindowFocusReleased, function()
+                    if IsMobile then mobileOffset = Vector2New(main.Position.X.Offset, main.Position.Y.Offset) end
+                    cancelWindowDrag()
+                end)
 
                 function Window:IsWindowOffscreen()
                     local position = main.AbsolutePosition - windowHost.AbsolutePosition
@@ -4921,6 +5261,7 @@ local Library do
 
                     local button = Items["FloatingButton"].Instance
                     local holder = Library.Holder.Instance
+                    local moveButton, stopButtonMotion = positionTween(button)
                     local press
                     local restingPosition
 
@@ -4942,13 +5283,14 @@ local Library do
                         local bounds = holder.AbsoluteSize
                         if bounds.X <= 0 or bounds.Y <= 0 then return end
                         restingPosition = Vector2New(position.X / bounds.X, position.Y / bounds.Y)
-                        button.Position = UDim2FromOffset(position.X, position.Y)
+                        moveButton(UDim2FromOffset(position.X, position.Y))
                     end
 
                     Items["FloatingButton"]:Connect("InputBegan", function(input)
                         local touch = input.UserInputType == Enum.UserInputType.Touch
                         if (press and not press.finished)
                             or (not touch and input.UserInputType ~= Enum.UserInputType.MouseButton1) then return end
+                        stopButtonMotion()
                         local position = button.AbsolutePosition - holder.AbsolutePosition
                         press = {
                             input = input,
@@ -4987,6 +5329,7 @@ local Library do
                         if press and not press.finished then
                             press.finished, press.cancelled = true, true
                         end
+                        stopButtonMotion()
                     end
                     Library:Connect(UserInputService.WindowFocusReleased, cancelDrag)
                     local function repositionFloatingButton()
@@ -5443,6 +5786,29 @@ local Library do
                     BackgroundColor3 = FromRGB(255, 255, 255)
                 })  Items["Title"]:AddToTheme({TextColor3 = "Text"})
                 
+                local snowflake = Instances:Create("Frame", {
+                    Parent = main,
+                    Name = "WinterTitleIcon",
+                    AnchorPoint = Vector2New(0, 0.5),
+                    Size = UDim2FromOffset(14, 14),
+                    BackgroundTransparency = 1,
+                    Interactable = false,
+                    Visible = false,
+                    ZIndex = 2,
+                }).Instance
+                for _, rotation in ipairs({ 0, 60, 120 }) do
+                    winterPiece(snowflake, 0.5, 0.5, 1, 0.12, FromRGB(187, 231, 255), rotation)
+                end
+                function Window:UpdateWinterTitle()
+                    local title = Items["Title"].Instance
+                    local enabled = Library._winter.on
+                    local x, y = IsMobile and 59 or 52, IsMobile and 10 or 13
+                    snowflake.Position = UDim2FromOffset(x, y + (IsMobile and 9 or 7.5))
+                    snowflake.Visible = enabled
+                    title.Position = UDim2FromOffset(x + (enabled and 18 or 0), y)
+                    if IsMobile then title.Size = UDim2New(1, enabled and -186 or -168, 0, 18) end
+                end
+
                 Items["SubTitle"] = Instances:Create("TextLabel", {
                     Parent = Items["MainFrame"].Instance,
                     Name = "\0",
@@ -5715,7 +6081,7 @@ local Library do
                     local mobileScale = Items["MobileUIScale"].Instance
                     local baseScale, dpiFactor = mobileScale.Scale, 1
                     function Window:FitMobileWindow(recenter)
-                        drag = nil
+                        cancelWindowDrag()
                         if recenter then mobileOffset = Vector2.zero end
                         local bounds = windowHost.AbsoluteSize
                         if bounds.X <= 0 or bounds.Y <= 0 then
@@ -5758,6 +6124,7 @@ local Library do
                             label.TextTruncate = Enum.TextTruncate.AtEnd
                             label.TextXAlignment = Enum.TextXAlignment.Left
                         end
+                        Window:UpdateWinterTitle()
                         Window:SetNavigationOpen(wasNarrow and navigationOpen)
                         main.Visible = Window.IsOpen
                     end
@@ -5795,6 +6162,11 @@ local Library do
             end
 
             function Window:SetOpen(Bool)
+                if not Bool then Window:CancelDrag() end
+                if not Bool and (IsMobile or not Debounce) then
+                    local tour = Library._whatsNew
+                    if tour and tour.Window == Window then tour.Destroy() end
+                end
                 if IsMobile then
                     Window.IsOpen = Bool
                     if Bool then
@@ -5832,10 +6204,12 @@ local Library do
 
                 local Descendants = Items["MainFrame"].Instance:GetDescendants()
                 TableInsert(Descendants, Items["MainFrame"].Instance)
+                local winterLayer = Library._winter.layer
 
                 local NewTween
 
                 for Index, Value in Descendants do 
+                    if winterLayer and (Value == winterLayer or Value:IsDescendantOf(winterLayer)) then continue end
                     local TransparencyProperty = Tween:GetProperty(Value)
 
                     if not TransparencyProperty then
