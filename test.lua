@@ -66,7 +66,7 @@ local Library do
         or (shortestEdge and shortestEdge > 0 and shortestEdge < 600 and not UserInputService.KeyboardEnabled)
 
     Library = {
-        Build = "responsive-window-20261129.3",
+        Build = "responsive-window-20261130.1",
         Theme =  { },
 
         MenuKeybind = tostring(Enum.KeyCode.RightControl), 
@@ -364,12 +364,13 @@ local Library do
                 [Property] = Visibility and OldTransparency or 1
             }, true)
 
-            Library:Connect(NewTween.Tween.Completed, function()
-                if not Visibility then 
+            if not Visibility and NewTween.Tween then
+                NewTween.Tween.Completed:Once(function(state)
+                    if state ~= Enum.PlaybackState.Completed then return end
                     task.wait()
-                    Item[Property] = OldTransparency
-                end
-            end)
+                    if Item.Parent then Item[Property] = OldTransparency end
+                end)
+            end
 
             return NewTween
         end
@@ -1053,18 +1054,22 @@ local Library do
         if self._unloaded then return end
         self._unloaded = true
         if self._whatsNew then self._whatsNew.Destroy() end
+        if self._changelog then self._changelog.Destroy() end
         for i = #self._unloadCallbacks, 1, -1 do pcall(self._unloadCallbacks[i]) end
         table.clear(self._unloadCallbacks)
         if self.SetWinter then pcall(self.SetWinter, self, false) end
-        for Index, Value in self.Connections do 
-            pcall(Value.Connection.Disconnect, Value.Connection)
+        for _, entry in ipairs(self.Connections) do
+            if entry.Connection then pcall(entry.Connection.Disconnect, entry.Connection) end
         end
+        table.clear(self.Connections)
 
-        for Index, Value in self.Threads do 
-            pcall(coroutine.close, Value)
+        local running = coroutine.running()
+        for _, thread in ipairs(self.Threads) do
+            if thread ~= running then pcall(task.cancel, thread) end
         end
+        table.clear(self.Threads)
 
-        pcall(function() UserInputService.MouseIconEnabled = true end)
+        if self.SetCustomCursor then pcall(self.SetCustomCursor, self, false) end
         if Library.CursorConn then pcall(function() Library.CursorConn:Disconnect() end) end
 
         if Library.BlurInstances then
@@ -1086,9 +1091,12 @@ local Library do
         if Library.TooltipGui then Library.TooltipGui:Clean() end
         if Library.KeybindRows then table.clear(Library.KeybindRows) end
         if Library.KeybindFlagListeners then table.clear(Library.KeybindFlagListeners) end
+        table.clear(self.ThemeItems)
+        table.clear(self.ThemeMap)
+        table.clear(self.OpenFrames)
 
         Library = nil 
-        getgenv().Library = nil
+        if getgenv().Library == self then getgenv().Library = nil end
     end
 
     Library._NotifyKeybindFlagListeners = function(flag)
@@ -1130,14 +1138,16 @@ local Library do
     end
 
     Library.Thread = function(self, Function)
-        local NewThread = coroutine.create(Function)
-        
-        coroutine.wrap(function()
-            coroutine.resume(NewThread)
-        end)()
-
-        TableInsert(self.Threads, NewThread)
-        return NewThread
+        if self._unloaded then return nil end
+        local thread = coroutine.create(function()
+            local ok, err = pcall(Function)
+            local index = table.find(self.Threads, coroutine.running())
+            if index then table.remove(self.Threads, index) end
+            if not ok then warn(err) end
+        end)
+        TableInsert(self.Threads, thread)
+        coroutine.resume(thread)
+        return thread
     end
     
     Library.SafeCall = function(self, Function, ...)
@@ -1153,28 +1163,27 @@ local Library do
     end
 
     Library.Connect = function(self, Event, Callback, Name)
+        if self._unloaded then return nil end
         Name = Name or StringFormat("connection_number_%s_%s", self.UnnamedConnections + 1, HttpService:GenerateGUID(false))
-
+        local ok, connection = pcall(function() return Event:Connect(Callback) end)
+        if not ok then return nil end
         local NewConnection = {
             Event = Event,
             Callback = Callback,
             Name = Name,
-            Connection = nil
+            Connection = connection
         }
-
-        Library:Thread(function()
-            NewConnection.Connection = Event:Connect(Callback)
-        end)
 
         TableInsert(self.Connections, NewConnection)
         return NewConnection
     end
 
     Library.Disconnect = function(self, Name)
-        for _, Connection in self.Connections do 
+        for index, Connection in ipairs(self.Connections) do
             if Connection.Name == Name then
-                Connection.Connection:Disconnect()
-                break
+                if Connection.Connection then Connection.Connection:Disconnect() end
+                table.remove(self.Connections, index)
+                return
             end
         end
     end
@@ -1352,7 +1361,7 @@ local Library do
     Library.ConfigDisplayToFile = function(self, name)
         if not name or name == "" then return nil end
         name = tostring(name):gsub("^%s+", ""):gsub("%s+$", "")
-        if name == "" then return nil end
+        if name == "" or name:find('[%c/\\:*?"<>|]') or name:find("%.%.") then return nil end
         if StringLower(name:sub(-5)) == ".json" then
             return name
         end
@@ -1363,9 +1372,9 @@ local Library do
         local fn = Library:ConfigDisplayToFile(Config)
         if not fn then return end
         local p = Library.Folders.Configs .. "/" .. fn
-        if isfile(p) then
-            delfile(p)
-        end
+        pcall(function()
+            if isfile(p) then delfile(p) end
+        end)
     end
 
     Library.RefreshConfigsList = function(self, Element)
@@ -2417,7 +2426,7 @@ local Library do
                     Items["ColorpickerWindow"].Instance.Visible = true
                     Items["ColorpickerWindow"].Instance.Parent = Library.Holder.Instance
                     
-                    RenderStepped = RunService.RenderStepped:Connect(function()
+                    RenderStepped = Library:Connect(RunService.RenderStepped, function()
                         if IsMobile then
                             Library:PositionPopup(Items["ColorpickerWindow"].Instance, Items["ColorpickerButton"].Instance)
                             return
@@ -2450,7 +2459,7 @@ local Library do
                     end
 
                     if RenderStepped then 
-                        RenderStepped:Disconnect()
+                        Library:Disconnect(RenderStepped.Name)
                         RenderStepped = nil
                     end
                 end
@@ -2480,7 +2489,7 @@ local Library do
                     end
                 end
                 
-                NewTween.Tween.Completed:Connect(function()
+                NewTween.Tween.Completed:Once(function()
                     Debounce = false 
                     Items["ColorpickerWindow"].Instance.Visible = Colorpicker.IsOpen
                     task.wait(0.2)
@@ -3043,7 +3052,7 @@ local Library do
             Items["Accent"].Instance.BackgroundTransparency = 1
             Items["Accent"].Instance.Size = UDim2New(0, 0, 1, 0)
 
-            task.spawn(function()
+            Library:Thread(function()
                 task.wait(0.05)
                 Items["Title"]:Tween(fadeInfo, {TextTransparency = 0})
                 Items["Description"]:Tween(fadeInfo, {TextTransparency = 0.3})
@@ -3197,9 +3206,9 @@ local Library do
                     last = now
                     fn()
                 end
-                button:Connect("Activated", fire)
-                button:Connect("MouseButton1Down", fire)
-                button:Connect("MouseButton1Click", fire)
+                listen(button.Instance.Activated, fire)
+                listen(button.Instance.MouseButton1Down, fire)
+                listen(button.Instance.MouseButton1Click, fire)
             end
 
             local function tactile(button)
@@ -3216,8 +3225,8 @@ local Library do
                         TweenService:Create(sc, TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Scale = 1 }):Play()
                     end
                 end
-                button:Connect("InputBegan", down)
-                button:Connect("InputEnded", up)
+                listen(button.Instance.InputBegan, down)
+                listen(button.Instance.InputEnded, up)
             end
 
             local function readableOnAccent()
@@ -3866,7 +3875,7 @@ local Library do
                     }):Play()
                 end
 
-                searchWrap:Connect("InputBegan", function(input)
+                listen(searchWrap.Instance.InputBegan, function(input)
                     if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then
                         return
                     end
@@ -3878,10 +3887,10 @@ local Library do
                     end
                     focusSearch()
                 end)
-                searchBox:Connect("Focused", function()
+                listen(searchBox.Instance.Focused, function()
                     paintSearch(true)
                 end)
-                searchBox:Connect("FocusLost", function()
+                listen(searchBox.Instance.FocusLost, function()
                     paintSearch(false)
                 end)
             end
@@ -4226,7 +4235,7 @@ local Library do
             end
 
             if searchBox then
-                searchBox:Connect("Changed", function(prop)
+                listen(searchBox.Instance.Changed, function(prop)
                     if prop == "Text" then
                         local has = searchBox.Instance.Text ~= ""
                         if clearBtn then
@@ -4501,10 +4510,9 @@ local Library do
             function api.Destroy()
                 api._silent = true
                 closing = true
+                cleanup()
                 if layer.Instance and layer.Instance.Parent then
                     layer.Instance:Destroy()
-                else
-                    cleanup()
                 end
             end
 
@@ -6225,10 +6233,11 @@ local Library do
                     end
                 end
                 
-                NewTween.Tween.Completed:Connect(function()
+                local function finish()
                     Debounce = false 
                     Items["MainFrame"].Instance.Visible = Window.IsOpen
-                end)
+                end
+                if NewTween and NewTween.Tween then NewTween.Tween.Completed:Once(finish) else finish() end
             end
 
             function Window:Toggle()
@@ -6851,7 +6860,8 @@ local Library do
 
                     local NewTween = Tween:Create(Items["Page"].Instance, tabFade, {GroupTransparency = 0, Position = UDim2New(0, 0, 0, 0)}, true)
                     if NewTween and NewTween.Tween then
-                        Library:Connect(NewTween.Tween.Completed, function()
+                        NewTween.Tween.Completed:Once(function()
+                            if not Library then return end
                             Library:Thread(function()
                                 for _, Value in Page.Sections do
                                     task.spawn(function()
@@ -6871,7 +6881,8 @@ local Library do
 
                     local NewTween = Tween:Create(Items["Page"].Instance, tabFade, {GroupTransparency = 1, Position = UDim2New(0, 0, 0, 36)}, true)
                     if NewTween and NewTween.Tween then
-                        Library:Connect(NewTween.Tween.Completed, function()
+                        NewTween.Tween.Completed:Once(function()
+                            if not Library then return end
                             Items["Page"].Instance.Visible = false
                             Items["Page"].Instance.Parent = Library.UnusedHolder.Instance
                             for Index, Value in Page.Sections do 
@@ -7943,7 +7954,7 @@ local Library do
 
                     local NewTween = Tween:Create(DashItems["Page"].Instance, dti, {GroupTransparency = 0, Position = UDim2New(0, 0, 0, 0)}, true)
                     if NewTween and NewTween.Tween then
-                        Library:Connect(NewTween.Tween.Completed, function()
+                        NewTween.Tween.Completed:Once(function()
                             DashDebounce = false
                         end)
                     else
@@ -7955,7 +7966,8 @@ local Library do
 
                     local NewTween = Tween:Create(DashItems["Page"].Instance, dti, {GroupTransparency = 1, Position = UDim2New(0, 0, 0, 36)}, true)
                     if NewTween and NewTween.Tween then
-                        Library:Connect(NewTween.Tween.Completed, function()
+                        NewTween.Tween.Completed:Once(function()
+                            if not Library then return end
                             DashItems["Page"].Instance.Visible = false
                             DashItems["Page"].Instance.Parent = Library.UnusedHolder.Instance
                             DashDebounce = false
@@ -9298,7 +9310,7 @@ local Library do
                         SettingsItem["Settings"].Instance.Visible = true
                         SettingsItem["Settings"].Instance.Parent = Library.Holder.Instance
                         
-                        RenderStepped = RunService.RenderStepped:Connect(function()
+                        RenderStepped = Library:Connect(RunService.RenderStepped, function()
                             local panel = SettingsItem["Settings"].Instance
                             if IsMobile then
                                 local bounds = Library.Holder.Instance.AbsoluteSize
@@ -9330,7 +9342,7 @@ local Library do
                         end
     
                         if RenderStepped then 
-                            RenderStepped:Disconnect()
+                            Library:Disconnect(RenderStepped.Name)
                             RenderStepped = nil
                         end
                     end
@@ -9360,7 +9372,7 @@ local Library do
                         end
                     end
                     
-                    NewTween.Tween.Completed:Connect(function()
+                    NewTween.Tween.Completed:Once(function()
                         Debounce = false 
                         SettingsItem["Settings"].Instance.Visible = Settings.IsOpen
                         task.wait(0.2)
@@ -10347,7 +10359,7 @@ local Library do
                         popup.Size = UDim2FromOffset(popupW, popupH)
                     end
                     fitPopup()
-                    RenderStepped = RunService.RenderStepped:Connect(fitPopup)
+                    RenderStepped = Library:Connect(RunService.RenderStepped, fitPopup)
 
                     for Index, Value in Library.OpenFrames do 
                         if Value ~= Dropdown and not Dropdown.Section.IsSettings then 
@@ -10370,7 +10382,7 @@ local Library do
                     end
 
                     if RenderStepped then 
-                        RenderStepped:Disconnect()
+                        Library:Disconnect(RenderStepped.Name)
                         RenderStepped = nil
                     end
 
@@ -10403,7 +10415,7 @@ local Library do
                     end
                 end
                 
-                NewTween.Tween.Completed:Connect(function()
+                NewTween.Tween.Completed:Once(function()
                     Debounce = false 
                     Items["OptionHolder"].Instance.Visible = Dropdown.IsOpen
                     task.wait(0.2)
@@ -11120,7 +11132,7 @@ local Library do
                 local function closeModeMenu()
                     Items["ModeList"].Instance.Visible = false
                     if Keybind._modeMenuConn then
-                        Keybind._modeMenuConn:Disconnect()
+                        Library:Disconnect(Keybind._modeMenuConn.Name)
                         Keybind._modeMenuConn = nil
                     end
                 end
@@ -11162,9 +11174,9 @@ local Library do
                     Items["ModeList"].Instance.Size = UDim2New(0, Items["Modes"].Instance.AbsoluteSize.X, 0, 66)
                     Items["ModeList"].Instance.Visible = true
                     if Keybind._modeMenuConn then
-                        Keybind._modeMenuConn:Disconnect()
+                        Library:Disconnect(Keybind._modeMenuConn.Name)
                     end
-                    Keybind._modeMenuConn = UserInputService.InputBegan:Connect(function(Input)
+                    Keybind._modeMenuConn = Library:Connect(UserInputService.InputBegan, function(Input)
                         if Input.UserInputType ~= Enum.UserInputType.MouseButton1 and Input.UserInputType ~= Enum.UserInputType.Touch then
                             return
                         end
@@ -11366,6 +11378,7 @@ local Library do
             end
 
             Items["KeyButton"]:Connect("MouseButton1Click", function()
+                if Keybind.Picking then return end
                 Keybind.Picking = true 
 
                 Items["KeyButton"].Instance.Text = "."
@@ -11388,14 +11401,14 @@ local Library do
                 end)
 
                 local InputBegan
-                InputBegan = UserInputService.InputBegan:Connect(function(Input)
+                InputBegan = Library:Connect(UserInputService.InputBegan, function(Input)
                     if Input.UserInputType == Enum.UserInputType.Keyboard then 
                         Keybind:Set(Input.KeyCode)
                     else
                         Keybind:Set(Input.UserInputType)
                     end
 
-                    InputBegan:Disconnect()
+                    Library:Disconnect(InputBegan.Name)
                     InputBegan = nil
                 end)
             end)
@@ -12767,7 +12780,13 @@ Library.Sections.StatCard = function(self, Data)
             cursorRoot.Visible = on
             cursorScreen.Enabled = on
             pcall(function()
-                UserInputService.MouseIconEnabled = not on
+                if on then
+                    if self._mouseIconBeforeCursor == nil then self._mouseIconBeforeCursor = UserInputService.MouseIconEnabled end
+                    UserInputService.MouseIconEnabled = false
+                elseif self._mouseIconBeforeCursor ~= nil then
+                    UserInputService.MouseIconEnabled = self._mouseIconBeforeCursor
+                    self._mouseIconBeforeCursor = nil
+                end
             end)
         end
     end
