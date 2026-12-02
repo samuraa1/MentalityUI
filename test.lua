@@ -264,7 +264,7 @@ local Library do
         Wine = AccentPalette(160, 50, 80, 90, 20, 40),
         Aqua = AccentPalette(70, 230, 220, 30, 150, 170),
         Grape = AccentPalette(150, 80, 200, 90, 40, 140),
-        ["New Year"] = {
+        Winter = {
             Full = true,
             Effect = "Winter",
             ["Background"] = FromRGB(14, 25, 42),
@@ -279,6 +279,12 @@ local Library do
             ["Element"] = FromRGB(37, 58, 85),
         },
     }
+
+    setmetatable(Library.Palettes, {
+        __index = function(palettes, name)
+            if name == "New Year" then return rawget(palettes, "Winter") end
+        end,
+    })
 
     Library.ListPaletteNames = function(self)
         local list = {}
@@ -635,164 +641,87 @@ local Library do
             end)
         end
 
-        Instances.MakeResizeable = function(self, Minimum, Maximum, Window)
-            if not self.Instance then 
-                return
+        Instances.MakeResizeable = function(self, minimum, maximum, scale, corner, onBegin)
+            local gui = self.Instance
+            local resize
+            Instances:Create("UISizeConstraint", { Parent = gui, MinSize = minimum, MaxSize = maximum })
+
+            local function stopResize()
+                if not resize then return end
+                if resize.edge then resize.edge.BackgroundTransparency = 1 end
+                resize = nil
             end
 
-            local Gui = self.Instance
+            local function bindHandle(handle, horizontal, vertical, showEdge)
+                handle:Connect("InputBegan", function(input)
+                    if resize or input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
+                    if not onBegin() then return end
+                    local size, bounds = gui.Size, gui.Parent.AbsoluteSize
+                    local width = bounds.X * size.X.Scale + size.X.Offset
+                    local height = bounds.Y * size.Y.Scale + size.Y.Offset
+                    resize = {
+                        mouse = UserInputService:GetMouseLocation(),
+                        size = size,
+                        position = gui.Position,
+                        rawWidth = width,
+                        rawHeight = height,
+                        width = MathClamp(width, minimum.X, maximum.X),
+                        height = MathClamp(height, minimum.Y, maximum.Y),
+                        horizontal = horizontal,
+                        vertical = vertical,
+                        edge = showEdge and handle.Instance or nil,
+                    }
+                    if resize.edge then resize.edge.BackgroundTransparency = 0 end
+                end)
+            end
 
-            local Resizing = false 
-            local CurrentSide = nil
-
-            local StartMouse = nil 
-            local StartPosition = nil 
-            local StartSize = nil
-            
-            local EdgeThickness = 2
-
-            local MakeEdge = function(Name, Position, Size)
-                local Button = Instances:Create("TextButton", {
-                    Name = "\0",
-                    Size = Size,
-                    Position = Position,
-                    BackgroundColor3 = FromRGB(166, 147, 243),
+            local thickness = 3
+            local function addEdge(position, size, horizontal, vertical)
+                local edge = Instances:Create("TextButton", {
+                    Parent = gui,
+                    Position = position,
+                    Size = size,
                     BackgroundTransparency = 1,
                     Text = "",
                     BorderSizePixel = 0,
                     AutoButtonColor = false,
-                    Parent = Gui,
-                    ZIndex = 99999,
-                })  Button:AddToTheme({BackgroundColor3 = "Accent"})
-
-                return Button
+                    ZIndex = 99998,
+                })
+                edge:AddToTheme({ BackgroundColor3 = "Accent" })
+                bindHandle(edge, horizontal, vertical, true)
             end
 
-            local Edges = {
-                {Button = MakeEdge(
-                    "Left", 
-                    UDim2New(0, 0, 0, 0), 
-                    UDim2New(0, EdgeThickness, 1, 0)), 
-                    Side = "L"
-                },
+            addEdge(UDim2FromOffset(0, 0), UDim2New(0, thickness, 1, 0), -1, 0)
+            addEdge(UDim2New(1, -thickness, 0, 0), UDim2New(0, thickness, 1, 0), 1, 0)
+            addEdge(UDim2FromOffset(0, 0), UDim2New(1, 0, 0, thickness), 0, -1)
+            addEdge(UDim2New(0, 0, 1, -thickness), UDim2New(1, 0, 0, thickness), 0, 1)
+            bindHandle(corner, 1, 1, false)
 
-                {Button = MakeEdge(
-                    "Right", 
-                    UDim2New(1, -EdgeThickness, 0, 0), 
-                    UDim2New(0, EdgeThickness, 1, 0)), 
-                    Side = "R"
-                },
-
-                {Button = MakeEdge(
-                    "Top", UDim2New(0, 0, 0, 0), 
-                    UDim2New(1, 0, 0, EdgeThickness)), 
-                    Side = "T"
-                },
-
-                {Button = MakeEdge(
-                    "Bottom", 
-                    UDim2New(0, 0, 1, -EdgeThickness), 
-                    UDim2New(1, 0, 0, EdgeThickness)), 
-                    Side = "B"
-                },
-            }
-
-            local BeginResizing = function(Side)
-                Resizing = true 
-                CurrentSide = Side 
-
-                StartMouse = UserInputService:GetMouseLocation()
-
-                -- store offsets, not absolute screen pos
-                StartPosition = Vector2New(Gui.Position.X.Offset, Gui.Position.Y.Offset)
-                StartSize = Vector2New(Gui.Size.X.Offset, Gui.Size.Y.Offset)
-                
-                for Index, Value in Edges do 
-                    Value.Button:Tween(nil, {BackgroundTransparency = (Value.Side == Side) and 0 or 1})
-                end
-            end
-
-            local EndResizing = function()
-                Resizing = false 
-                CurrentSide = nil
-
-                for Index, Value in Edges do 
-                    Value.Button.Instance.BackgroundTransparency = 1
-                end
-            end
-
-            for Index, Value in Edges do 
-                Value.Button:Connect("InputBegan", function(Input)
-                    if Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch then
-                        BeginResizing(Value.Side)
-                    end
-                end)
-            end
-
-            Library:Connect(UserInputService.InputEnded, function(Input)
-                if Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch then
-                    if Resizing then
-                        EndResizing()
-                    end
-                end
+            Library:Connect(UserInputService.InputChanged, function(input)
+                if not resize or input.UserInputType ~= Enum.UserInputType.MouseMovement then return end
+                local factor = scale.Scale
+                local delta = (UserInputService:GetMouseLocation() - resize.mouse) / factor
+                local horizontal, vertical = resize.horizontal, resize.vertical
+                local width = MathClamp(resize.width + delta.X * horizontal, minimum.X, maximum.X)
+                local height = MathClamp(resize.height + delta.Y * vertical, minimum.Y, maximum.Y)
+                local dw, dh = width - resize.width, height - resize.height
+                local anchor = gui.AnchorPoint
+                gui.Size = resize.size + UDim2FromOffset(
+                    dw == 0 and 0 or width - resize.rawWidth,
+                    dh == 0 and 0 or height - resize.rawHeight
+                )
+                gui.Position = resize.position + UDim2FromOffset(
+                    dw * factor * (anchor.X - (horizontal < 0 and 1 or 0)),
+                    dh * factor * (anchor.Y - (vertical < 0 and 1 or 0))
+                )
             end)
-
-            Library:Connect(RunService.RenderStepped, function()
-                if not Resizing or not CurrentSide then 
-                    return 
-                end
-
-                local MouseLocation = UserInputService:GetMouseLocation()
-                local dx = MouseLocation.X - StartMouse.X
-                local dy = MouseLocation.Y - StartMouse.Y
-            
-                local x, y = StartPosition.X, StartPosition.Y
-                local w, h = StartSize.X, StartSize.Y
-
-                if CurrentSide == "L" then
-                    x = StartPosition.X + dx
-                    w = StartSize.X - dx
-
-                    if Window then
-                        Window.Left.Y = h
-                    end
-                elseif CurrentSide == "R" then
-                    w = StartSize.X + dx
-
-                    if Window then
-                        Window.Right.Y = h
-                    end
-                elseif CurrentSide == "T" then
-                    y = StartPosition.Y + dy
-                    h = StartSize.Y - dy
-
-                    if Window then
-                        Window.Top.X = w
-                    end
-                elseif CurrentSide == "B" then
-                    h = StartSize.Y + dy
-
-                    if Window then
-                        Window.Bottom.X = w
-                    end
-                end
-            
-                if w < Minimum.X then
-                    if CurrentSide == "L" then
-                        x = x - (Minimum.X - w)
-                    end
-                    w = Minimum.X
-                end
-                if h < Minimum.Y then
-                    if CurrentSide == "T" then
-                        y = y - (Minimum.Y - h)
-                    end
-                    h = Minimum.Y
-                end
-            
-                self:Tween(TweenInfo.new(0.35, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {Position = UDim2FromOffset(x, y)})
-                self:Tween(TweenInfo.new(0.35, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {Size = UDim2FromOffset(w, h)})
+            Library:Connect(UserInputService.InputEnded, function(input)
+                if input.UserInputType == Enum.UserInputType.MouseButton1 then stopResize() end
             end)
+            Library:Connect(UserInputService.WindowFocusReleased, stopResize)
+            Library:Connect(scale:GetPropertyChangedSignal("Scale"), stopResize)
+            Library:Connect(gui.Parent:GetPropertyChangedSignal("AbsoluteSize"), stopResize)
+            return stopResize
         end
 
         Instances.OnHover = function(self, Function)
@@ -857,6 +786,44 @@ local Library do
         }
 
         Library.Font = Light
+
+        local families = {
+            ["Builder Sans"] = "BuilderSans",
+            ["Source Sans Pro"] = "SourceSansPro",
+            ["Roboto"] = "Roboto",
+            ["Roboto Condensed"] = "RobotoCondensed",
+            ["Nunito"] = "Nunito",
+            ["Montserrat"] = "Montserrat",
+            ["Ubuntu"] = "Ubuntu",
+            ["Arimo"] = "Arimo",
+            ["Merriweather"] = "Merriweather",
+            ["Roboto Mono"] = "RobotoMono",
+        }
+        local originalFonts = Library.Fonts
+        Library.FontFamilyNames = {
+            "Original", "Builder Sans", "Source Sans Pro", "Roboto", "Roboto Condensed",
+            "Nunito", "Montserrat", "Ubuntu", "Arimo", "Merriweather", "Roboto Mono",
+        }
+
+        function Library:SetFont(family, weight)
+            if not originalFonts[weight] then return end
+            if family ~= self.FontFamily then
+                local name = families[family]
+                if name then
+                    self.Fonts = {}
+                    for style, face in originalFonts do
+                        self.Fonts[style] = Font.fromName(name, face.Weight, face.Style)
+                    end
+                elseif family == "Original" then
+                    self.Fonts = originalFonts
+                else
+                    return
+                end
+                self.FontFamily = family
+            end
+            self.Font = self.Fonts[weight]
+            self:UpdateText()
+        end
     end
 
     -- Icons via Molto (https://molto.pages.dev/). Plain names use Lucide.
@@ -1452,6 +1419,52 @@ local Library do
         return pieces
     end
 
+    local function winterSnowflake(parent)
+        local pieces = {}
+        local ice = FromRGB(199, 235, 255)
+        local function line(x1, y1, x2, y2, thickness)
+            local dx, dy = x2 - x1, y2 - y1
+            pieces[#pieces + 1] = winterPiece(parent, (x1 + x2) / 2, (y1 + y2) / 2,
+                math.sqrt(dx * dx + dy * dy), thickness, ice, math.deg(math.atan2(dy, dx)))
+        end
+        for axis = 0, 5 do
+            local angle = -math.pi / 2 + axis * math.pi / 3
+            local x, y = math.cos(angle), math.sin(angle)
+            if axis < 3 then
+                line(0.5 - x * 0.44, 0.5 - y * 0.44, 0.5 + x * 0.44, 0.5 + y * 0.44, 0.07)
+            end
+            for side = -1, 1, 2 do
+                line(0.5 + x * 0.34, 0.5 + y * 0.34,
+                    0.5 + x * 0.22 - y * 0.13 * side, 0.5 + y * 0.22 + x * 0.13 * side, 0.065)
+            end
+        end
+        return pieces
+    end
+
+    local function winterSnowman(parent)
+        local snow = FromRGB(230, 246, 255)
+        local coal = FromRGB(35, 57, 82)
+        local head = winterPiece(parent, 0.5, 0.36, 0.38, 0.38, snow)
+        local body = winterPiece(parent, 0.5, 0.72, 0.54, 0.54, snow)
+        for _, ball in { head, body } do
+            local round = InstanceNew("UICorner")
+            round.CornerRadius = UDimNew(0.5, 0)
+            round.Parent = ball
+        end
+        return {
+            head, body,
+            winterPiece(parent, 0.5, 0.11, 0.28, 0.18, coal),
+            winterPiece(parent, 0.5, 0.19, 0.44, 0.08, coal),
+            winterPiece(parent, 0.42, 0.32, 0.07, 0.07, coal),
+            winterPiece(parent, 0.56, 0.32, 0.07, 0.07, coal),
+            winterPiece(parent, 0.55, 0.41, 0.15, 0.06, FromRGB(246, 165, 92), 12),
+            winterPiece(parent, 0.5, 0.51, 0.42, 0.09, FromRGB(226, 100, 119)),
+            winterPiece(parent, 0.63, 0.62, 0.09, 0.20, FromRGB(226, 100, 119), -18),
+            winterPiece(parent, 0.5, 0.71, 0.07, 0.07, coal),
+            winterPiece(parent, 0.5, 0.84, 0.07, 0.07, coal),
+        }
+    end
+
     Library.SetWinter = function(self, enabled)
         local state = self._winter
         if not enabled then
@@ -1504,6 +1517,13 @@ local Library do
         gradient.Parent = trim
 
         local spawnIn = 0
+        local motifIndex = 1
+        local motifs = {
+            { name = "Snowflake", draw = winterSnowflake, min = 12, max = 20 },
+            { name = "WinterTree", draw = winterTree, min = 15, max = 22 },
+            { name = "Snowflake", draw = winterSnowflake, min = 11, max = 18 },
+            { name = "Snowman", draw = winterSnowman, min = 20, max = 26 },
+        }
         local maxFlakes = IsMobile and 8 or 16
         local uiScale = main:FindFirstChildOfClass("UIScale")
         state.conn = RunService.Heartbeat:Connect(function(dt)
@@ -1516,20 +1536,24 @@ local Library do
             spawnIn -= dt
             if spawnIn <= 0 and #state.flakes < maxFlakes then
                 spawnIn = IsMobile and 0.8 or 0.48
-                local tree = InstanceNew("Frame")
-                local size = math.random(13, 22)
-                local opacity = math.random(24, 44) / 100
-                tree.AnchorPoint = Vector2New(0.5, 0)
-                tree.BackgroundTransparency = 1
-                tree.Size = UDim2FromOffset(size, size)
-                tree.Interactable = false
-                tree.ZIndex = 31
-                local pieces = winterTree(tree)
+                local motif = motifs[motifIndex]
+                motifIndex = motifIndex % #motifs + 1
+                local particle = InstanceNew("Frame")
+                local size = math.random(motif.min, motif.max)
+                local opacity = math.random(22, 38) / 100
+                particle.Name = motif.name
+                particle.AnchorPoint = Vector2New(0.5, 0)
+                particle.BackgroundTransparency = 1
+                particle.Size = UDim2FromOffset(size, size)
+                particle.Interactable = false
+                particle.ZIndex = 31
+                local pieces = motif.draw(particle)
                 for _, piece in ipairs(pieces) do piece.BackgroundTransparency = 1 end
-                tree.Parent = layer
+                particle.Parent = layer
                 table.insert(state.flakes, {
-                    object = tree, pieces = pieces, x = math.random(),
-                    y = -24, speed = math.random(19, 38), phase = math.random() * 6.28, opacity = opacity,
+                    object = particle, pieces = pieces, x = math.random(),
+                    y = -size, size = size, speed = math.random(19, 38),
+                    phase = math.random() * 2 * math.pi, opacity = opacity,
                 })
             end
 
@@ -1538,10 +1562,13 @@ local Library do
                 flake.y += flake.speed * dt
                 flake.phase += dt
                 flake.object.Position = UDim2New(flake.x, MathSin(flake.phase) * 10, 0, flake.y)
-                local transparency = 1 - flake.opacity * MathClamp(math.min(flake.y + 24, height - flake.y + 24) / 65, 0, 1)
-                for _, piece in ipairs(flake.pieces) do piece.BackgroundTransparency = transparency end
+                local transparency = 1 - flake.opacity * MathClamp(math.min(flake.y + flake.size, height - flake.y + flake.size) / 65, 0, 1)
+                if transparency ~= flake.transparency then
+                    flake.transparency = transparency
+                    for _, piece in ipairs(flake.pieces) do piece.BackgroundTransparency = transparency end
+                end
                 flake.object.Rotation = MathSin(flake.phase) * 20
-                if flake.y > height + 24 then
+                if flake.y > height + flake.size then
                     flake.object:Destroy()
                     table.remove(state.flakes, i)
                 end
@@ -1553,6 +1580,7 @@ local Library do
         if type(Palette) ~= "table" or self._applyingPalette then
             return
         end
+        if Name == "New Year" and Palette.Effect == "Winter" then Name = "Winter" end
         self._applyingPalette = true
 
         local Full = Palette.Full and true or false
@@ -4998,95 +5026,51 @@ local Library do
                 Library.MainFrame = Items["MainFrame"]
                 Library.MainWindow = Window
                 if not IsMobile then
-                    Items["MainFrame"]:MakeResizeable(Vector2New(Items["MainFrame"].Instance.AbsoluteSize.X, Items["MainFrame"].Instance.AbsoluteSize.Y), Vector2New(9999, 9999), OriginalSizes)
-                end
-                if not IsMobile then
                     Library:MakeBlurred(Items["MainFrame"], Window)
                 end
 
-                -- Visible resize handle: parented to Holder so MainFrame UIScale does not scale the grip.
                 if not IsMobile then
-                    Items["ResizeCorner"] = Instances:Create("TextButton", {
-                        Parent = Library.Holder.Instance,
-                        Name = "\0",
+                    local corner = Instances:Create("TextButton", {
+                        Parent = main,
+                        Name = "ResizeCorner",
                         AutoButtonColor = false,
                         Text = "",
                         AnchorPoint = Vector2New(1, 1),
-                        Position = UDim2FromOffset(0, 0),
-                        Size = UDim2FromOffset(18, 18),
+                        Position = UDim2New(1, -4, 1, -4),
+                        Size = UDim2FromOffset(22, 22),
                         BackgroundTransparency = 1,
                         BorderSizePixel = 0,
-                        ZIndex = 250,
-                        BackgroundColor3 = FromRGB(255, 255, 255)
+                        Visible = false,
+                        ZIndex = 99999,
                     })
+                    Items["ResizeCorner"] = corner
 
-                    local ResizeIcon = Instances:Create("ImageLabel", {
-                        Parent = Items["ResizeCorner"].Instance,
-                        Name = "\0",
+                    local icon = Instances:Create("ImageLabel", {
+                        Parent = corner.Instance,
                         AnchorPoint = Vector2New(0.5, 0.5),
                         Position = UDim2New(0.5, 0, 0.5, 0),
-                        Size = UDim2New(0, 14, 0, 14),
+                        Size = UDim2FromOffset(14, 14),
                         BackgroundTransparency = 1,
-                        BorderSizePixel = 0,
-                        ZIndex = 9999,
+                        Interactable = false,
+                        ZIndex = 100000,
                         ImageTransparency = 0.5,
-                        BackgroundColor3 = FromRGB(255, 255, 255)
-                    })  ResizeIcon:AddToTheme({ImageColor3 = "Text"})
+                    })
+                    icon:AddToTheme({ ImageColor3 = "Text" })
+                    Library:SetIcon(icon.Instance, "move-diagonal-2")
 
-                    Library:SetIcon(ResizeIcon.Instance, "move-diagonal-2")
+                    local hoverTween = TweenInfo.new(0.15, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
+                    corner:OnHover(function() icon:Tween(hoverTween, { ImageTransparency = 0 }) end)
+                    corner:OnHoverLeave(function() icon:Tween(hoverTween, { ImageTransparency = 0.5 }) end)
 
-                    local CornerResizing = false
-                    local CornerStartMouse = nil
-                    local CornerStartSize = nil
-                    local CornerStartPos = nil
-
-                    Items["ResizeCorner"]:OnHover(function()
-                        ResizeIcon:Tween(TweenInfo.new(0.15, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {ImageTransparency = 0})
-                    end)
-                    Items["ResizeCorner"]:OnHoverLeave(function()
-                        if not CornerResizing then
-                            ResizeIcon:Tween(TweenInfo.new(0.15, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {ImageTransparency = 0.5})
+                    Window.CancelResize = Items["MainFrame"]:MakeResizeable(
+                        Vector2New(640, 460), Vector2New(9999, 9999), Items["IntroScale"], corner, function()
+                            if not Window.IsOpen then return false end
+                            Window:CancelDrag()
+                            return true
                         end
-                    end)
-
-                    Items["ResizeCorner"]:Connect("InputBegan", function(Input)
-                        if Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch then
-                            stopMainMotion()
-                            CornerResizing = true
-                            CornerStartMouse = UserInputService:GetMouseLocation()
-                            CornerStartSize = Vector2New(Items["MainFrame"].Instance.AbsoluteSize.X, Items["MainFrame"].Instance.AbsoluteSize.Y)
-                            CornerStartPos = Vector2New(Items["MainFrame"].Instance.Position.X.Offset, Items["MainFrame"].Instance.Position.Y.Offset)
-                        end
-                    end)
-
-                    Library:Connect(UserInputService.InputEnded, function(Input)
-                        if (Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch) and CornerResizing then
-                            CornerResizing = false
-                            ResizeIcon:Tween(TweenInfo.new(0.15, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {ImageTransparency = 0.5})
-                        end
-                    end)
-
-                    Library:Connect(RunService.RenderStepped, function()
-                        local mf = Items["MainFrame"].Instance
-                        local rc = Items["ResizeCorner"].Instance
-                        if mf.Parent and rc.Parent then
-                            local mPos = mf.AbsolutePosition
-                            local mSz = mf.AbsoluteSize
-                            local pap = rc.Parent.AbsolutePosition
-                            rc.Position = UDim2FromOffset(mPos.X + mSz.X - 2 - pap.X, mPos.Y + mSz.Y - 2 - pap.Y)
-                        end
-                        if not CornerResizing then
-                            return
-                        end
-                        local MousePos = UserInputService:GetMouseLocation()
-                        local dx = MousePos.X - CornerStartMouse.X
-                        local dy = MousePos.Y - CornerStartMouse.Y
-                        local newW = MathClamp(CornerStartSize.X + dx, 400, 9999)
-                        local newH = MathClamp(CornerStartSize.Y + dy, 300, 9999)
-                        Items["MainFrame"].Instance.Size = UDim2FromOffset(newW, newH)
-                    end)
+                    )
                 end
-                
+
                 Items["LeftTabs"] = Instances:Create("Frame", {
                     Parent = Items["MainFrame"].Instance,
                     Name = "\0",
@@ -5798,23 +5782,21 @@ local Library do
                     Parent = main,
                     Name = "WinterTitleIcon",
                     AnchorPoint = Vector2New(0, 0.5),
-                    Size = UDim2FromOffset(14, 14),
+                    Size = UDim2FromOffset(16, 16),
                     BackgroundTransparency = 1,
                     Interactable = false,
                     Visible = false,
                     ZIndex = 2,
                 }).Instance
-                for _, rotation in ipairs({ 0, 60, 120 }) do
-                    winterPiece(snowflake, 0.5, 0.5, 1, 0.12, FromRGB(187, 231, 255), rotation)
-                end
+                winterSnowflake(snowflake)
                 function Window:UpdateWinterTitle()
                     local title = Items["Title"].Instance
                     local enabled = Library._winter.on
                     local x, y = IsMobile and 59 or 52, IsMobile and 10 or 13
                     snowflake.Position = UDim2FromOffset(x, y + (IsMobile and 9 or 7.5))
                     snowflake.Visible = enabled
-                    title.Position = UDim2FromOffset(x + (enabled and 18 or 0), y)
-                    if IsMobile then title.Size = UDim2New(1, enabled and -186 or -168, 0, 18) end
+                    title.Position = UDim2FromOffset(x + (enabled and 21 or 0), y)
+                    if IsMobile then title.Size = UDim2New(1, enabled and -189 or -168, 0, 18) end
                 end
 
                 Items["SubTitle"] = Instances:Create("TextLabel", {
@@ -6196,6 +6178,8 @@ local Library do
                 end
 
                 Window.IsOpen = Bool
+                if Items["ResizeCorner"] then Items["ResizeCorner"].Instance.Visible = Bool end
+                if not Bool and Window.CancelResize then Window.CancelResize() end
 
                 Debounce = true 
 
@@ -7279,19 +7263,30 @@ local Library do
                     end
                 end
 
-                do
-                    local d1 = Instances:Create("Frame", {
-                        Parent = LeftCol.Instance,
-                        Name = "\0",
-                        BackgroundColor3 = FromRGB(38, 36, 44),
-                        Position = UDim2New(0, 0, 0, 119),
-                        Size = UDim2New(1, 0, 0, 1),
+                local function addDivider(parent, y, width)
+                    local line = Instances:Create("Frame", {
+                        Parent = parent,
+                        Name = "DashboardDivider",
+                        Position = UDim2FromOffset(0, y),
+                        Size = UDim2New(width, 0, 0, 2),
                         BorderSizePixel = 0,
+                        BackgroundColor3 = Color3.new(1, 1, 1),
                         ZIndex = 2,
-                        BackgroundTransparency = 0,
                     })
-                    d1:AddToTheme({BackgroundColor3 = "Outline"})
+                    Instances:Create("UIGradient", {
+                        Parent = line.Instance,
+                        Transparency = NumSequence({
+                            NumSequenceKeypoint(0, 0.28),
+                            NumSequenceKeypoint(0.72, 0.48),
+                            NumSequenceKeypoint(1, 1),
+                        }),
+                    }):AddToTheme({ Color = function()
+                        return RGBSequence(Library.Theme.Accent, Library.Theme.Outline)
+                    end })
+                    return line
                 end
+
+                addDivider(LeftCol.Instance, 120, 1)
 
                 DashItems["GameName"] = Instances:Create("TextLabel", {
                     Parent = LeftCol.Instance,
@@ -7316,7 +7311,8 @@ local Library do
                     FontFace = Library.Fonts.Light,
                     TextColor3 = FromRGB(120, 118, 148),
                     Text = DashPage.GameDescription,
-                    Size = UDim2New(1, 0, 0, 40),
+                    Size = UDim2New(1, 0, 0, 28),
+                    AutomaticSize = Enum.AutomaticSize.Y,
                     BackgroundTransparency = 1,
                     Position = UDim2New(0, 0, 0, 156),
                     TextXAlignment = Enum.TextXAlignment.Left,
@@ -7327,20 +7323,6 @@ local Library do
                     TextSize = 12,
                     BackgroundColor3 = FromRGB(255, 255, 255)
                 })
-
-                do
-                    local d2 = Instances:Create("Frame", {
-                        Parent = LeftCol.Instance,
-                        Name = "\0",
-                        BackgroundColor3 = FromRGB(38, 36, 44),
-                        Position = UDim2New(0, 0, 0, 197),
-                        Size = UDim2New(1, 0, 0, 1),
-                        BorderSizePixel = 0,
-                        ZIndex = 2,
-                        BackgroundTransparency = 0,
-                    })
-                    d2:AddToTheme({BackgroundColor3 = "Outline"})
-                end
 
                 local RightCol = Instances:Create("Frame", {
                     Parent = DashItems["HeroRow"].Instance,
@@ -7590,18 +7572,8 @@ local Library do
                     ZIndex = 2,
                 }).Instance
 
-                DashItems["Sep1"] = Instances:Create("Frame", {
-                    Parent = details,
-                    Name = "\0",
-                    BackgroundColor3 = FromRGB(38, 36, 46),
-                    Position = UDim2New(0, 0, 0, 196),
-                    Size = UDim2New(0.59, -12, 0, 1),
-                    BorderSizePixel = 0,
-                    ZIndex = 2,
-                    BackgroundTransparency = 0
-                })  DashItems["Sep1"]:AddToTheme({BackgroundColor3 = "Element"})
-
-                local qaLabelY = 206
+                DashItems["Sep1"] = addDivider(details, 0, 1)
+                local qaLabelY = 12
                 if #DashPage.Credits > 0 then
                     Instances:Create("TextLabel", {
                         Parent = details,
@@ -7612,7 +7584,7 @@ local Library do
                         AutomaticSize = Enum.AutomaticSize.X,
                         Size = UDim2New(0, 0, 0, 16),
                         BackgroundTransparency = 1,
-                        Position = UDim2New(0, 0, 0, 206),
+                        Position = UDim2FromOffset(0, qaLabelY),
                         TextXAlignment = Enum.TextXAlignment.Left,
                         BorderSizePixel = 0,
                         ZIndex = 2,
@@ -7624,7 +7596,7 @@ local Library do
                         Parent = details,
                         Name = "\0",
                         BackgroundTransparency = 1,
-                        Position = UDim2New(0, 0, 0, 224),
+                        Position = UDim2FromOffset(0, qaLabelY + 22),
                         Size = UDim2New(1, 0, 0, #DashPage.Credits * 20),
                         BorderSizePixel = 0,
                         ZIndex = 2,
@@ -7691,19 +7663,9 @@ local Library do
                         })
                     end
 
-                    qaLabelY = 224 + #DashPage.Credits * 20 + 12
-                    DashItems["Sep2"] = Instances:Create("Frame", {
-                        Parent = details,
-                        Name = "\0",
-                        BackgroundColor3 = FromRGB(38, 36, 46),
-                        Position = UDim2New(0, 0, 0, qaLabelY),
-                        Size = UDim2New(0.59, -12, 0, 1),
-                        BorderSizePixel = 0,
-                        ZIndex = 2,
-                        BackgroundTransparency = 0
-                    })
-                    DashItems["Sep2"]:AddToTheme({BackgroundColor3 = "Element"})
-                    qaLabelY = qaLabelY + 14
+                    qaLabelY += 22 + #DashPage.Credits * 20 + 12
+                    DashItems["Sep2"] = addDivider(details, qaLabelY, 1)
+                    qaLabelY += 12
                 end
 
                 DashItems["QASep"] = Instances:Create("TextLabel", {
@@ -7734,9 +7696,10 @@ local Library do
                     BackgroundColor3 = FromRGB(255, 255, 255)
                 })
 
+                local gap = 12
                 local grid = Instances:Create("UIGridLayout", {
                     Parent = DashItems["QARow"].Instance,
-                    CellPadding = UDim2FromOffset(8, 8),
+                    CellPadding = UDim2FromOffset(gap, gap),
                     SortOrder = Enum.SortOrder.LayoutOrder,
                 }).Instance
                 local scaleItem = Window.Items[IsMobile and "MobileUIScale" or "IntroScale"]
@@ -7747,23 +7710,24 @@ local Library do
                     label.Size = UDim2New(1, 0, 0, label.Size.Y.Offset)
                     label.TextTruncate = Enum.TextTruncate.AtEnd
                 end
-                DashItems["GameDesc"].Instance.TextTruncate = Enum.TextTruncate.AtEnd
 
+                local description = DashItems["GameDesc"].Instance
                 ResizeQuickCards = function()
-                    local width = math.max(0, dashboardBody.AbsoluteSize.X / (scale and scale.Scale or 1) - 32)
+                    local factor = scale and scale.Scale or 1
+                    local viewport = dashboardBody.AbsoluteSize / factor
+                    local width = math.max(0, viewport.X - 32)
                     local compact = width < 450
                     local statHeight = math.max(0, #DashPage.Stats * 23 - 5)
                     local profile = compact and 66 + statHeight or 114 + statHeight
-                    local heroHeight = compact and 210 + profile or math.max(198, profile)
-                    local offset = heroHeight - 198
+                    local introHeight = math.max(186, 156 + math.ceil(description.AbsoluteSize.Y / factor))
+                    local heroHeight = compact and introHeight + 16 + profile or math.max(introHeight, profile)
 
                     DashItems["HeroRow"].Instance.Size = UDim2New(1, 0, 0, heroHeight)
-                    LeftCol.Instance.Size = compact and UDim2New(1, 0, 0, 198) or UDim2New(0.57, -8, 0, 198)
-                    RightCol.Instance.Position = compact and UDim2FromOffset(0, 210) or UDim2New(0.59, 0, 0, 0)
+                    LeftCol.Instance.Size = compact and UDim2New(1, 0, 0, introHeight) or UDim2New(0.57, -8, 0, introHeight)
+                    RightCol.Instance.Position = compact and UDim2FromOffset(0, introHeight + 16) or UDim2New(0.59, 0, 0, 0)
                     RightCol.Instance.Size = UDim2New(compact and 1 or 0.41, 0, 0, profile)
                     DashItems["HubName"].Instance.TextSize = compact and 24 or 30
                     DashItems["GameName"].Instance.TextSize = compact and 18 or 22
-                    DashItems["Sep1"].Instance.Size = UDim2New(compact and 1 or 0.59, compact and 0 or -12, 0, 1)
 
                     local avatar = DashItems["AvatarRing"].Instance
                     local badge = DashItems["Badge"].Instance
@@ -7780,20 +7744,23 @@ local Library do
                     playerName.TextTruncate = Enum.TextTruncate.AtEnd
                     DashItems["StatsContainer"].Instance.Position = UDim2New(1, 0, 0, compact and 66 or 114)
 
-                    local gap, cardHeight = 8, 116
-                    local maxColumns = IsMobile and 3 or 6
-                    local columns = math.clamp(math.floor((width + gap) / (96 + gap)), 1, maxColumns)
+                    local minCardWidth = IsMobile and 116 or 144
+                    local columns = math.clamp(math.floor((width + gap) / (minCardWidth + gap)), 1, 3)
                     columns = math.min(columns, math.max(1, #DashPage.QuickAccess))
                     local rows = math.ceil(#DashPage.QuickAccess / columns)
+                    local cardHeight = math.clamp(math.floor((viewport.Y - heroHeight - qaLabelY - 70) / math.max(1, rows)), 152, 224)
                     local height = rows * cardHeight + math.max(0, rows - 1) * gap
                     grid.FillDirectionMaxCells = columns
-                    grid.CellSize = UDim2New(1 / columns, -gap * (columns - 1) / columns - 1, 0, cardHeight)
-                    details.Position = UDim2FromOffset(0, offset)
-                    details.Size = UDim2New(1, 0, 0, qaLabelY + 22 + height)
+                    grid.CellSize = UDim2New(1 / columns, -(gap * (columns - 1) + 2) / columns, 0, cardHeight)
+                    local detailsTop = heroHeight + 14
+                    local detailsHeight = qaLabelY + 22 + height
+                    details.Position = UDim2FromOffset(0, detailsTop)
+                    details.Size = UDim2New(1, 0, 0, detailsHeight)
                     DashItems["QARow"].Instance.Size = UDim2New(1, 0, 0, height)
-                    dashboardBody.CanvasSize = UDim2FromOffset(0, offset + qaLabelY + 22 + height + 36)
+                    dashboardBody.CanvasSize = UDim2FromOffset(0, detailsTop + detailsHeight + 32)
                 end
                 Library:Connect(dashboardBody:GetPropertyChangedSignal("AbsoluteSize"), ResizeQuickCards)
+                Library:Connect(description:GetPropertyChangedSignal("AbsoluteSize"), ResizeQuickCards)
 
                 DashItems["QACards"] = {}
 
@@ -7828,8 +7795,8 @@ local Library do
                         Parent = card.Instance,
                         Name = "\0",
                         AnchorPoint = Vector2New(0.5, 0),
-                        Position = UDim2New(0.5, 0, 0, 22),
-                        Size = UDim2New(0, 28, 0, 28),
+                        Position = UDim2New(0.5, 0, 0.5, -54),
+                        Size = UDim2FromOffset(32, 32),
                         BackgroundTransparency = 1,
                         BorderSizePixel = 0,
                         ZIndex = 3,
@@ -7854,7 +7821,7 @@ local Library do
                         Size = UDim2New(1, -20, 0, 18),
                         BackgroundTransparency = 1,
                         AnchorPoint = Vector2New(0.5, 0),
-                        Position = UDim2New(0.5, 0, 0, 56),
+                        Position = UDim2New(0.5, 0, 0.5, -14),
                         TextXAlignment = Enum.TextXAlignment.Center,
                         BorderSizePixel = 0,
                         ZIndex = 2,
@@ -7871,7 +7838,7 @@ local Library do
                         Size = UDim2New(1, -20, 0, 32),
                         BackgroundTransparency = 1,
                         AnchorPoint = Vector2New(0.5, 0),
-                        Position = UDim2New(0.5, 0, 0, 78),
+                        Position = UDim2New(0.5, 0, 0.5, 10),
                         TextXAlignment = Enum.TextXAlignment.Center,
                         TextWrapped = true,
                         BorderSizePixel = 0,
@@ -12410,16 +12377,24 @@ Library.Sections.StatCard = function(self, Data)
             end
 
             UISection:Dropdown({
+                Name = "Font family",
+                Flag = "FontFamily",
+                Default = Library.FontFamily or "Original",
+                Items = Library.FontFamilyNames,
+                Search = true,
+                Tooltip = "Recommended: Builder Sans with Regular weight.",
+                Callback = function(Value)
+                    Library:SetFont(Value, Library.Flags.FontStyle or "Light")
+                end
+            })
+
+            UISection:Dropdown({
                 Name = "Font weight",
                 Flag = "FontStyle",
                 Default = "Light",
                 Items = { "Thin", "ExtraLight", "Light", "Regular", "Medium", "SemiBold", "Bold", "ExtraBold" },
                 Callback = function(Value)
-                    local FontData = Library.Fonts[Value]
-                    if FontData then
-                        Library.Font = FontData
-                        Library:UpdateText()
-                    end
+                    Library:SetFont(Library.FontFamily or "Original", Value)
                 end
             })
 
