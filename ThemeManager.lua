@@ -6,8 +6,7 @@ local Library
 
 local NOTIF_ICON = "97594400820219"
 
--- Fallback palette for older versions of the library.
-local NEW_YEAR = {
+local WINTER = {
     Full = true,
     Effect = "Winter",
     ["Background"] = Color3.fromRGB(10, 22, 38),
@@ -24,9 +23,10 @@ local NEW_YEAR = {
 
 local function CleanName(Name)
     Name = tostring(Name or ""):gsub("^%s+", ""):gsub("%s+$", "")
-    if Name == "" or Name:find("[/\\]") or Name:find("%.%.") then
+    if Name == "" or Name:find('[%c/\\:*?"<>|]') or Name:find("%.%.") then
         return nil
     end
+    if Name == "New Year" then return "Winter" end
     return Name
 end
 
@@ -55,7 +55,8 @@ function ThemeManager:SetLibrary(Lib)
     Library = Lib
     if Library and type(Library.Palettes) == "table" then
         Library.Palettes.Halloween = nil
-        Library.Palettes["New Year"] = Library.Palettes["New Year"] or NEW_YEAR
+        Library.Palettes.Winter = Library.Palettes.Winter or Library.Palettes["New Year"] or WINTER
+        Library.Palettes["New Year"] = nil
     end
 end
 
@@ -73,11 +74,12 @@ function ThemeManager:GetDefaultThemePath()
 end
 
 function ThemeManager:Builtin(Name)
+    Name = CleanName(Name)
     if Library and Library.Palettes and Library.Palettes[Name] then
         return Library.Palettes[Name]
     end
-    if Name == "New Year" then
-        return NEW_YEAR
+    if Name == "Winter" then
+        return WINTER
     end
     return nil
 end
@@ -114,7 +116,7 @@ end
 function ThemeManager:GetStartupThemeName()
     local name = self:GetDefaultThemeName()
     if name == "Halloween" then name = nil end
-    return name or "New Year"
+    return name or "Winter"
 end
 
 function ThemeManager:ApplySavedDefault()
@@ -144,7 +146,7 @@ function ThemeManager:ListThemes()
     local Map = {}
     local Source = Library and Library.Palettes
     if type(Source) ~= "table" then
-        Source = { ["New Year"] = NEW_YEAR }
+        Source = { Winter = WINTER }
     end
     for Name in Source do
         Map[Name] = true
@@ -161,7 +163,8 @@ function ThemeManager:ListThemes()
         for _, File in ipairs(Files) do
             local Name = File:match("([^/\\]+)%.json$")
             if Name and Name ~= "default_theme" and Name ~= "Halloween" then
-                Map[Name] = true
+                local Cleaned = CleanName(Name)
+                if Cleaned then Map[Cleaned] = true end
             end
         end
     end
@@ -218,10 +221,12 @@ function ThemeManager:LoadTheme(Name)
     -- A saved file with the same name as a preset wins, so "Save current" can override Orange.
     local Path = self:GetThemePath(Name)
     local Ok, Raw = pcall(function()
-        if type(isfile) ~= "function" or not isfile(Path) then
-            return nil
+        if type(isfile) ~= "function" then return nil end
+        if isfile(Path) then return readfile(Path) end
+        if Name == "Winter" then
+            local LegacyPath = self:GetThemePath("New Year")
+            if isfile(LegacyPath) then return readfile(LegacyPath) end
         end
-        return readfile(Path)
     end)
     if not Ok then
         return false, tostring(Raw)
@@ -282,7 +287,7 @@ function ThemeManager:BuildThemeSection(Tab)
     end
 
     local ThemeSection = Tab:Section({ Name = "Themes", Side = 2, LayoutOrder = -300, Icon = "palette" })
-    ThemeSection:Label("Presets and saved themes. New Year adds snowfall and a winter palette.")
+    ThemeSection:Label("Presets and saved themes. Winter adds snowfall and an icy palette.")
 
     local SelectedTheme = nil
     local Themes = self:ListThemes()
