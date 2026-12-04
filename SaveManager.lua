@@ -8,7 +8,7 @@ local NOTIF_ICON = "97594400820219"
 
 local function CleanName(Name)
     Name = tostring(Name or ""):gsub("^%s+", ""):gsub("%s+$", "")
-    if Name == "" or Name:find("[/\\]") or Name:find("%.%.") then
+    if Name == "" or Name:find('[%c/\\:*?"<>|]') or Name:find("%.%.") then
         return nil
     end
     return Name
@@ -47,6 +47,7 @@ local function StripTheme(Raw)
     return Raw
 end
 
+-- A page, or a window. Hubs pass the window; the section then lands on UI Settings.
 local function PageFrom(Target)
     if type(Target) ~= "table" then
         return nil
@@ -264,6 +265,7 @@ function SaveManager:BuildConfigSection(Tab)
     if not Page then
         return
     end
+    -- CreateSettingsPage already has a Configs section.
     if type(Page.Sections) == "table" and Page.Sections.Configs then
         return
     end
