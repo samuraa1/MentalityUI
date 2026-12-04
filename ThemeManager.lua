@@ -6,6 +6,7 @@ local Library
 
 local NOTIF_ICON = "97594400820219"
 
+-- Fallback palette for older versions of the library.
 local WINTER = {
     Full = true,
     Effect = "Winter",
