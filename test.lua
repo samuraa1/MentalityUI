@@ -4602,24 +4602,27 @@ local Library do
 
         Library.ShowChangelog = Library.Changelog
 
-        -- Steps can supply compact Cards and a Visual(parent, ui) renderer with step-scoped resources.
+        -- Visual renderers own their Instances, connections and tweens for the current step.
         Library.WhatsNew = function(self, window, spec)
             local host = window and window.Items and window.Items.MainFrame and window.Items.MainFrame.Instance
+            local holder = self.Holder and self.Holder.Instance
             local steps = type(spec) == "table" and spec.Steps
             if self._unloaded or not host or not host.Parent or not host.Visible or not window.IsOpen
-                or type(steps) ~= "table" or #steps == 0 then return nil end
+                or not holder or not holder.Parent or type(steps) ~= "table" or #steps == 0 then return nil end
             if self._whatsNew then self._whatsNew.Destroy() end
 
-            local shell = { connections = {}, themed = {}, tweens = {} }
-            local stepScope, page, columns, copy, visual
-            local index, nextInput = 1, 0
-            local closed = false
+            local function resources()
+                return { connections = {}, themed = {}, tweens = {}, alive = true }
+            end
+            local shell = resources()
+            local stepScope, page, columns, copy, visual, title, actionLayout
+            local index, requested = 1, 1
+            local closed, reason = false, nil
             local api = { Window = window }
 
             local function create(scope, parent, class, properties, theme)
                 local element = InstanceNew(class)
                 if element:IsA("GuiObject") then
-                    element.ZIndex = parent.ZIndex + 1
                     element.BorderSizePixel = 0
                 end
                 for key, value in pairs(properties) do element[key] = value end
@@ -4635,29 +4638,46 @@ local Library do
                 table.insert(scope.connections, signal:Connect(callback))
             end
 
-            local function animate(scope, element, duration, goals)
-                local previous = scope.tweens[element]
-                if previous then previous:Cancel(); previous:Destroy() end
-                local tween = TweenService:Create(element, TweenInfo.new(duration, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), goals)
-                scope.tweens[element] = tween
+            local function cancelTween(scope, element)
+                local entry = scope.tweens[element]
+                if not entry then return end
+                scope.tweens[element] = nil
+                entry.connection:Disconnect()
+                entry.tween:Cancel()
+                entry.tween:Destroy()
+            end
+
+            local function animate(scope, element, duration, goals, delay, onComplete)
+                if not scope.alive then return end
+                cancelTween(scope, element)
+                local tween = TweenService:Create(element,
+                    TweenInfo.new(duration, Enum.EasingStyle.Quad, Enum.EasingDirection.Out, 0, false, delay or 0), goals)
+                local entry = { tween = tween }
+                scope.tweens[element] = entry
+                entry.connection = tween.Completed:Connect(function(state)
+                    if scope.tweens[element] ~= entry then return end
+                    scope.tweens[element] = nil
+                    entry.connection:Disconnect()
+                    tween:Destroy()
+                    if scope.alive and state == Enum.PlaybackState.Completed and onComplete then onComplete() end
+                end)
                 tween:Play()
             end
 
             local function clear(scope)
+                scope.alive = false
                 for _, connection in ipairs(scope.connections) do connection:Disconnect() end
-                for _, tween in pairs(scope.tweens) do tween:Cancel(); tween:Destroy() end
-                for item in pairs(scope.themed) do self.ThemeMap[item] = nil end
-                local items = self.ThemeItems
-                local kept = 0
+                for element in pairs(scope.tweens) do cancelTween(scope, element) end
+                for element in pairs(scope.themed) do self.ThemeMap[element] = nil end
+                local items, count = self.ThemeItems, 0
                 for _, entry in ipairs(items) do
                     if not scope.themed[entry.Item] then
-                        kept += 1
-                        items[kept] = entry
+                        count += 1
+                        items[count] = entry
                     end
                 end
-                for i = #items, kept + 1, -1 do items[i] = nil end
+                for i = #items, count + 1, -1 do items[i] = nil end
                 table.clear(scope.connections)
-                table.clear(scope.tweens)
                 table.clear(scope.themed)
             end
 
@@ -4665,176 +4685,306 @@ local Library do
                 create(scope, parent, "UICorner", { CornerRadius = UDimNew(0, radius) })
             end
 
-            local function frame(scope, parent, name, theme)
-                return create(scope, parent, "Frame", { Name = name, BackgroundTransparency = theme and 0 or 1 },
-                    theme and { BackgroundColor3 = theme })
+            local function frame(scope, parent, name, color, class)
+                return create(scope, parent, class or "Frame", { Name = name, BackgroundTransparency = color and 0 or 1 },
+                    color and { BackgroundColor3 = color })
             end
 
-            local function label(scope, parent, text, size, medium)
+            local function stroke(scope, parent, alpha, color)
+                return create(scope, parent, "UIStroke", { ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+                    Thickness = 1, Transparency = alpha }, { Color = color or "Outline" })
+            end
+
+            local function label(scope, parent, text, size, font)
                 return create(scope, parent, "TextLabel", {
-                    Text = text, TextSize = size, FontFace = medium and self.Fonts.Medium or self.Font,
+                    Text = text, TextSize = size, FontFace = font or self.Font,
                     BackgroundTransparency = 1, TextXAlignment = Enum.TextXAlignment.Left,
-                    TextYAlignment = Enum.TextYAlignment.Center, TextWrapped = true,
+                    TextYAlignment = Enum.TextYAlignment.Top, TextWrapped = true, LineHeight = 1.12,
+                    Size = UDim2New(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
                 }, { TextColor3 = "Text" })
             end
 
             local function list(scope, parent, gap)
                 return create(scope, parent, "UIListLayout", {
-                    Padding = UDimNew(0, gap), SortOrder = Enum.SortOrder.LayoutOrder,
+                    SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDimNew(0, gap),
                 })
             end
 
             local function button(scope, parent, name, primary, callback)
                 local control = create(scope, parent, "TextButton", {
-                    Name = name, Text = name, TextSize = 14, FontFace = self.Fonts.Medium,
-                    AutoButtonColor = true, Selectable = true,
+                    Name = name, Text = name, TextSize = 14, FontFace = self.Fonts.SemiBold,
+                    AutoButtonColor = false, Selectable = true, Active = true,
                 }, {
                     BackgroundColor3 = primary and "Accent" or "Element",
                     TextColor3 = primary and function()
                         local color = self.Theme.Accent
-                        return color.R * 0.213 + color.G * 0.715 + color.B * 0.072 > 0.56
-                            and FromRGB(14, 20, 29) or FromRGB(255, 255, 255)
+                        local luminance = color.R * 0.213 + color.G * 0.715 + color.B * 0.072
+                        return luminance > 0.56 and FromRGB(14, 20, 29) or FromRGB(255, 255, 255)
                     end or "Text",
                 })
-                round(scope, control, 8)
-                connect(scope, control.Activated, callback)
+                round(scope, control, 10)
+                local outline = stroke(scope, control, primary and 0.75 or 0.46, primary and "Text" or "Outline")
+                local gloss = frame(scope, control, "Interaction", "Text")
+                gloss.Size, gloss.BackgroundTransparency = UDim2New(1, 0, 1, 0), 1
+                round(scope, gloss, 10)
+                local scale = create(scope, control, "UIScale", { Scale = 1 })
+                local hover, pressed = false, false
+                local function paint()
+                    local hot = control.Interactable and hover
+                    local down = control.Interactable and pressed
+                    animate(scope, gloss, 0.12, { BackgroundTransparency = down and 0.85 or hot and 0.93 or 1 })
+                    animate(scope, scale, 0.12, { Scale = down and 0.965 or 1 })
+                    animate(scope, outline, 0.12, { Transparency = hot and 0.24 or primary and 0.75 or 0.46 })
+                end
+                connect(scope, control.MouseEnter, function() hover = true; paint() end)
+                connect(scope, control.MouseLeave, function() hover, pressed = false, false; paint() end)
+                connect(scope, control.SelectionGained, function() hover = true; paint() end)
+                connect(scope, control.SelectionLost, function() hover, pressed = false, false; paint() end)
+                connect(scope, control.InputBegan, function(input)
+                    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+                        pressed = true
+                        paint()
+                    end
+                end)
+                connect(scope, control.InputEnded, function()
+                    if pressed then pressed = false; paint() end
+                end)
+                connect(scope, control.Activated, function()
+                    pressed = false
+                    paint()
+                    if not closed and not reason then callback() end
+                end)
                 return control
             end
 
-            local layer = create(shell, host, "TextButton", {
+            local layer = create(shell, nil, "ScreenGui", {
+                Name = "MentalityWhatsNew", DisplayOrder = holder.DisplayOrder + 1,
+                ZIndexBehavior = Enum.ZIndexBehavior.Sibling, ScreenInsets = holder.ScreenInsets,
+                ResetOnSpawn = false,
+            })
+            create(shell, layer, "TextButton", {
                 Name = "WhatsNewOverlay", Size = UDim2New(1, 0, 1, 0), Text = "", Active = true,
-                Selectable = false, AutoButtonColor = false, ZIndex = 100600,
-                BackgroundColor3 = FromRGB(6, 10, 16), BackgroundTransparency = 1,
+                Selectable = false, AutoButtonColor = false, ZIndex = 1,
+                BackgroundTransparency = 1,
             })
-            local panel = frame(shell, layer, "WhatsNewPanel", "Background")
-            panel.Active, panel.ClipsDescendants = true, true
-            panel.AnchorPoint, panel.Position = Vector2New(0.5, 0.5), UDim2New(0.5, 0, 0.5, 0)
-            round(shell, panel, 14)
-            create(shell, panel, "UIStroke", { Thickness = 1, Transparency = 0.36 }, { Color = "Outline" })
-            local highlight = frame(shell, panel, "Highlight", "Accent")
-            highlight.Size = UDim2New(1, 0, 0, 2)
-            create(shell, highlight, "UIGradient", {
-                Transparency = NumberSequence.new({
-                    NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.3, 0.15),
-                    NumberSequenceKeypoint.new(0.7, 0.15), NumberSequenceKeypoint.new(1, 1),
-                }),
-            })
-            local scale = create(shell, panel, "UIScale", { Scale = 0.97 })
-            local header = label(shell, panel, spec.Title or "What's New", 15, true)
+            local space = frame(shell, layer, "SafeContent")
+            space.ZIndex, space.Size = 2, UDim2New(1, 0, 1, 0)
+            local panel = frame(shell, space, "WhatsNewPanel", "Background", "CanvasGroup")
+            panel.Active, panel.GroupTransparency = true, 1
+            panel.AnchorPoint, panel.Position = Vector2New(0.5, 0.5), UDim2New(0.5, 0, 0.5, 10)
+            round(shell, panel, 18)
+            stroke(shell, panel, 0.18)
+
+            local header = frame(shell, panel, "Header", "Section Background")
+            local iconPlate = frame(shell, header, "TourIcon", function()
+                return self.Theme.Element:Lerp(self.Theme.Accent, 0.16)
+            end)
+            round(shell, iconPlate, 10)
+            local headerIcon = create(shell, iconPlate, "ImageLabel", {
+                BackgroundTransparency = 1, AnchorPoint = Vector2New(0.5, 0.5),
+                Position = UDim2New(0.5, 0, 0.5, 0), Size = UDim2FromOffset(20, 20),
+            }, { ImageColor3 = "Accent" })
+            self:SetIcon(headerIcon, "sparkles")
+            local heading = label(shell, header, spec.Title or "What's New", 16, self.Fonts.SemiBold)
+            heading.AutomaticSize, heading.TextYAlignment = Enum.AutomaticSize.None, Enum.TextYAlignment.Center
+            local accentLine = frame(shell, header, "HeaderRule", "Accent")
+            accentLine.Position, accentLine.Size = UDim2New(0, 0, 1, -1), UDim2New(1, 0, 0, 1)
+            create(shell, accentLine, "UIGradient", { Transparency = NumberSequence.new({
+                NumberSequenceKeypoint.new(0, 0.23), NumberSequenceKeypoint.new(0.55, 0.76),
+                NumberSequenceKeypoint.new(1, 1),
+            }) })
+
             local body = create(shell, panel, "ScrollingFrame", {
-                Name = "WhatsNewContent", BackgroundTransparency = 1, ScrollBarThickness = 3,
+                Name = "WhatsNewContent", BackgroundTransparency = 1, ScrollBarThickness = 4,
                 CanvasSize = UDim2FromOffset(0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y,
                 ScrollingDirection = Enum.ScrollingDirection.Y, ClipsDescendants = true, Active = true,
             }, { ScrollBarImageColor3 = "Accent" })
-            local footer = frame(shell, panel, "WhatsNewFooter")
-            local indicator = label(shell, footer, "", 12, false)
+            local footer = frame(shell, panel, "WhatsNewFooter", "Section Background")
+            local indicator = label(shell, footer, "", 12, self.Fonts.Medium)
             indicator.Name, indicator.TextXAlignment = "StepIndicator", Enum.TextXAlignment.Right
+            indicator.AutomaticSize, indicator.TextYAlignment = Enum.AutomaticSize.None, Enum.TextYAlignment.Center
             local rail = frame(shell, footer, "Progress")
             local progress = {}
             for i = 1, #steps do
                 local track = frame(shell, rail, "Step", function()
-                    return self.Theme.Outline:Lerp(self.Theme.Accent, 0.16)
+                    return self.Theme.Outline:Lerp(self.Theme.Accent, 0.17)
                 end)
                 track.Position = UDim2New((i - 1) / #steps, 0, 0, 0)
-                track.Size = UDim2New(1 / #steps, -4, 1, 0)
-                round(shell, track, 3)
+                track.Size = UDim2New(1 / #steps, -3, 1, 0)
+                round(shell, track, 4)
                 local fill = frame(shell, track, "Fill", "Accent")
                 fill.Size = UDim2New(0, 0, 1, 0)
-                round(shell, fill, 3)
+                round(shell, fill, 4)
                 progress[i] = fill
             end
 
-            local function destroy(layerIsDestroying)
+            local function destroy(alreadyDestroying)
                 if closed then return end
                 closed = true
                 if self._whatsNew == api then self._whatsNew = nil end
                 if stepScope then clear(stepScope) end
                 clear(shell)
-                if not layerIsDestroying then layer:Destroy() end
+                if not alreadyDestroying then layer:Destroy() end
+                if reason and type(spec.OnClose) == "function" then self:SafeCall(spec.OnClose, reason) end
             end
 
             function api.Destroy() destroy(false) end
             function api.IsOpen() return not closed end
 
-            local function exit(reason)
-                if closed then return end
-                api.Destroy()
-                if type(spec.OnClose) == "function" then self:SafeCall(spec.OnClose, reason) end
+            local function exit(nextReason)
+                if closed or reason then return end
+                reason = nextReason
+                if stepScope then clear(stepScope); stepScope = nil end
+                animate(shell, panel, 0.16, { GroupTransparency = 1, Position = UDim2New(0.5, 0, 0.5, 8) },
+                    nil, function() destroy(false) end)
             end
 
-            local skip = button(shell, panel, "Skip", false, function() exit("skip") end)
-            skip.AnchorPoint = Vector2New(1, 0)
-            local render
-            local back = button(shell, footer, "Back", false, function() render(index - 1) end)
+            local navigate
+            local skip = button(shell, header, "Skip", false, function() exit("skip") end)
+            skip.AnchorPoint = Vector2New(1, 0.5)
+            local back = button(shell, footer, "Back", false, function() navigate(requested - 1) end)
             local nextButton = button(shell, footer, "Next", true, function()
-                if os.clock() < nextInput then return end
-                if index == #steps then exit("done") else render(index + 1) end
+                if index == #steps and requested == index then exit("done") else navigate(requested + 1) end
             end)
             nextButton.AnchorPoint = Vector2New(1, 0)
-            local action = button(shell, footer, spec.ActionText or "Open", false, function() exit("action") end)
-            action.AnchorPoint = Vector2New(1, 0)
 
             local function fit()
-                local uiScale = host:FindFirstChildOfClass("UIScale")
-                local bounds = host.AbsoluteSize / (uiScale and math.max(uiScale.Scale, 0.01) or 1)
-                local width = math.max(1, math.min(760, bounds.X - 20))
-                local height = math.max(1, math.min(440, bounds.Y - 16))
-                local compact = width < 550
-                local pad = compact and 12 or 20
-                local rowHeight = 48
-                local buttonWidth = compact and 63 or 91
-                local actionWidth = compact and 98 or 119
-                local stackActions = action.Visible and width - pad * 2 < buttonWidth * 2 + actionWidth + 12
-                local footerHeight = stackActions and 122 or 72
+                if closed then return end
+                local bounds = layer.AbsoluteSize
+                if bounds.X < 1 or bounds.Y < 1 then return end
+                local usableY = bounds.Y
+                if UserInputService.OnScreenKeyboardVisible then
+                    local keyboardY = UserInputService.OnScreenKeyboardPosition.Y
+                    local inset = GuiService:GetGuiInset()
+                    local top = keyboardY > 0 and keyboardY - layer.AbsolutePosition.Y - inset.Y
+                        or bounds.Y - UserInputService.OnScreenKeyboardSize.Y
+                    usableY = math.clamp(top, 1, bounds.Y)
+                end
+                space.Size = UDim2New(1, 0, 0, usableY)
+
+                local width = math.max(1, math.min(bounds.X - 24, IsMobile and 720 or 920))
+                local compact = IsMobile or width < 690
+                local low = usableY < 325
+                local pad, head, foot = compact and 14 or 24, low and 51 or 64, low and 67 or 79
+                local step = steps[index]
+                local desiredHeight = compact and 650 or step.Visual and 492 or 430
+                local height = math.max(1, math.min(desiredHeight, usableY - (low and 10 or 24)))
                 panel.Size = UDim2FromOffset(width, height)
-                header.Position, header.Size = UDim2FromOffset(pad, 5), UDim2New(1, -2 * pad - 68, 0, 44)
-                skip.Position, skip.Size = UDim2New(1, -pad, 0, 4), UDim2FromOffset(62, rowHeight)
-                body.Position = UDim2FromOffset(pad, 57)
-                body.Size = UDim2New(1, -2 * pad, 0, math.max(1, height - footerHeight - 70))
-                footer.Position, footer.Size = UDim2New(0, pad, 1, -footerHeight - 7), UDim2New(1, -2 * pad, 0, footerHeight)
-                indicator.Position, indicator.Size = UDim2New(1, -76, 0, 0), UDim2FromOffset(76, 16)
-                rail.Position, rail.Size = UDim2FromOffset(0, 6), UDim2New(1, -86, 0, 4)
-                local y = stackActions and 73 or 21
-                back.Position, back.Size = UDim2FromOffset(0, y), UDim2FromOffset(buttonWidth, rowHeight)
-                nextButton.Position, nextButton.Size = UDim2New(1, 0, 0, y), UDim2FromOffset(buttonWidth, rowHeight)
-                action.Position = UDim2New(1, stackActions and 0 or -buttonWidth - 6, 0, 21)
-                action.Size = stackActions and UDim2New(1, 0, 0, rowHeight) or UDim2FromOffset(actionWidth, rowHeight)
+                header.Size = UDim2New(1, 0, 0, head)
+                iconPlate.AnchorPoint, iconPlate.Position = Vector2New(0, 0.5), UDim2New(0, pad, 0.5, 0)
+                iconPlate.Size = UDim2FromOffset(36, 36)
+                heading.Position, heading.Size = UDim2FromOffset(pad + 47, 0), UDim2New(1, -pad * 2 - 119, 1, 0)
+                heading.TextSize = compact and 14 or 16
+                skip.Position, skip.Size = UDim2New(1, -pad, 0.5, 0), UDim2FromOffset(64, 44)
+                body.Position = UDim2FromOffset(pad, head + (low and 5 or 14))
+                body.Size = UDim2New(1, -2 * pad, 0, math.max(1, height - head - foot - (low and 8 or 22)))
+                footer.Position, footer.Size = UDim2New(0, 0, 1, -foot), UDim2New(1, 0, 0, foot)
+                local labelY = low and 1 or 5
+                indicator.Position, indicator.Size = UDim2New(1, -pad - 79, 0, labelY), UDim2FromOffset(79, 17)
+                rail.Position, rail.Size = UDim2FromOffset(pad, labelY + 6), UDim2New(1, -2 * pad - 89, 0, 5)
+                local buttonWidth, buttonY = compact and 92 or 106, low and 20 or 26
+                back.Position, back.Size = UDim2FromOffset(pad, buttonY), UDim2FromOffset(buttonWidth, 44)
+                nextButton.Position, nextButton.Size = UDim2New(1, -pad, 0, buttonY), UDim2FromOffset(buttonWidth, 44)
                 if not page then return end
+
+                local gap = compact and 14 or 22
+                columns.Padding = UDimNew(0, gap)
                 columns.FillDirection = compact and Enum.FillDirection.Vertical or Enum.FillDirection.Horizontal
                 columns.VerticalAlignment = compact and Enum.VerticalAlignment.Top or Enum.VerticalAlignment.Center
-                copy.Size = visual and not compact and UDim2New(0.5, -7, 0, 0) or UDim2New(1, 0, 0, 0)
+                title.TextSize = compact and 25 or 34
+                copy.Size = visual and not compact and UDim2New(0.42, -gap / 2, 0, 0) or UDim2New(1, 0, 0, 0)
+                if actionLayout then
+                    local pageWidth = width - 2 * pad - 7
+                    local copyWidth = visual and not compact and (pageWidth * 0.42 - gap / 2) or pageWidth
+                    actionLayout.FillDirection = copyWidth >= 296 and Enum.FillDirection.Horizontal
+                        or Enum.FillDirection.Vertical
+                end
                 if visual then
-                    local cards = steps[index].Cards
-                    local visualHeight = cards and math.max(0, #cards * 53 - 6)
-                        or (compact and (height < 290 and 140 or 158) or 240)
-                    visual.Size = compact and UDim2New(1, 0, 0, visualHeight) or UDim2New(0.5, -7, 0, visualHeight)
+                    local visualHeight = compact and math.clamp((width - 2 * pad) * 0.68, 190, 320)
+                        or math.clamp(height - head - foot - 25, 200, 330)
+                    visual.Size = UDim2New(compact and 1 or 0.58, compact and 0 or -gap / 2, 0,
+                        step.Visual and math.floor(visualHeight) or 0)
                 end
             end
 
-            render = function(target, initial)
-                if closed or not window.IsOpen or target < 1 or target > #steps or os.clock() < nextInput then return end
-                local direction = target < index and -1 or 1
-                local step = steps[target]
-                index, nextInput = target, math.huge
+            local function revealText(scope, text, delay, alpha)
+                text.TextTransparency = 1
+                animate(scope, text, 0.17, { TextTransparency = alpha or 0 }, delay)
+            end
+
+            local function buildCards(scope, parent, cards)
+                parent.AutomaticSize = Enum.AutomaticSize.Y
+                list(scope, parent, 8)
+                for i, data in ipairs(cards) do
+                    local card = frame(scope, parent, data.Title, "Element")
+                    card.LayoutOrder, card.Size, card.AutomaticSize = i, UDim2New(1, 0, 0, 0), Enum.AutomaticSize.Y
+                    round(scope, card, 11)
+                    local outline = stroke(scope, card, 1)
+                    create(scope, card, "UIPadding", {
+                        PaddingTop = UDimNew(0, 11), PaddingBottom = UDimNew(0, 11),
+                        PaddingLeft = UDimNew(0, 11), PaddingRight = UDimNew(0, 12),
+                    })
+                    local tile = frame(scope, card, "IconTile", function()
+                        return self.Theme["Section Background"]:Lerp(self.Theme.Accent, 0.12)
+                    end)
+                    tile.Size, tile.BackgroundTransparency = UDim2FromOffset(34, 34), 1
+                    round(scope, tile, 8)
+                    local icon = create(scope, tile, "ImageLabel", {
+                        BackgroundTransparency = 1, ImageTransparency = 1, Position = UDim2FromOffset(8, 8),
+                        Size = UDim2FromOffset(18, 18),
+                    }, { ImageColor3 = "Accent" })
+                    self:SetIcon(icon, data.Icon)
+                    local words = frame(scope, card, "CardCopy")
+                    words.Position, words.Size = UDim2FromOffset(45, 0), UDim2New(1, -45, 0, 0)
+                    words.AutomaticSize = Enum.AutomaticSize.Y
+                    list(scope, words, 4)
+                    local name = label(scope, words, data.Title, 14, self.Fonts.SemiBold)
+                    name.LayoutOrder = 1
+                    local note = label(scope, words, data.Text, 13)
+                    note.LayoutOrder = 2
+                    local delay = 0.08 + (i - 1) * 0.045
+                    card.BackgroundTransparency = 1
+                    animate(scope, card, 0.18, { BackgroundTransparency = 0 }, delay)
+                    animate(scope, outline, 0.18, { Transparency = 0.56 }, delay)
+                    animate(scope, tile, 0.18, { BackgroundTransparency = 0 }, delay)
+                    animate(scope, icon, 0.18, { ImageTransparency = 0 }, delay)
+                    revealText(scope, name, delay + 0.015)
+                    revealText(scope, note, delay + 0.03, 0.15)
+                end
+            end
+
+            local function render(target, direction)
+                if closed or reason then return end
                 if stepScope then clear(stepScope); page:Destroy() end
-                local scope = { connections = {}, themed = {}, tweens = {} }
-                stepScope, visual = scope, nil
-                page = frame(scope, body, "StepBody")
-                page.Size, page.AutomaticSize = UDim2New(1, -6, 0, 0), Enum.AutomaticSize.Y
-                columns = list(scope, page, 14)
+                local step, scope = steps[target], resources()
+                stepScope, index, requested, visual, actionLayout = scope, target, target, nil, nil
+                page = frame(scope, body, "StepBody", nil, "CanvasGroup")
+                page.Size, page.AutomaticSize = UDim2New(1, -7, 0, 0), Enum.AutomaticSize.Y
+                page.Position, page.GroupTransparency = UDim2FromOffset(9 * direction, 0), 0.45
+                columns = list(scope, page, 20)
                 copy = frame(scope, page, "Copy")
                 copy.LayoutOrder, copy.AutomaticSize = 1, Enum.AutomaticSize.Y
-                list(scope, copy, 10)
-
-                local title = label(scope, copy, step.Title, 25, true)
+                list(scope, copy, 12)
+                title = label(scope, copy, step.Title, 34, self.Fonts.SemiBold)
                 title.Name, title.LayoutOrder = "StepTitle", 1
-                title.Size, title.AutomaticSize = UDim2New(1, 0, 0, 0), Enum.AutomaticSize.Y
-                local summary = label(scope, copy, step.Text, 15, false)
-                summary.LayoutOrder, summary.TextTransparency = 2, 0.12
-                summary.Size, summary.AutomaticSize = UDim2New(1, 0, 0, 0), Enum.AutomaticSize.Y
-                if step.LinkText then
-                    local link = button(scope, copy, step.LinkText, false, function() exit("link") end)
-                    link.LayoutOrder, link.Size = 3, UDim2FromOffset(136, 48)
+                local summary = label(scope, copy, step.Text, 15)
+                summary.Name, summary.LayoutOrder = "StepDescription", 2
+                summary.LineHeight = 1.19
+                revealText(scope, title, 0.025)
+                revealText(scope, summary, 0.075, 0.12)
+                local actionText = index == #steps and spec.ActionText
+                if step.LinkText or actionText then
+                    local actions = frame(scope, copy, "StepActions")
+                    actions.LayoutOrder, actions.Size, actions.AutomaticSize = 3, UDim2New(1, 0, 0, 0), Enum.AutomaticSize.Y
+                    actionLayout = list(scope, actions, 8)
+                    if step.LinkText then
+                        local link = button(scope, actions, step.LinkText, false, function() exit("link") end)
+                        link.LayoutOrder, link.Size, link.TextWrapped = 1, UDim2FromOffset(144, 44), true
+                    end
+                    if actionText then
+                        local action = button(scope, actions, actionText, false, function() exit("action") end)
+                        action.LayoutOrder, action.Size, action.TextWrapped = 2, UDim2FromOffset(144, 44), true
+                    end
                 end
 
                 if step.Visual or step.Cards then
@@ -4844,63 +4994,62 @@ local Library do
                         self:SafeCall(step.Visual, visual, {
                             Create = function(parent, class, properties, theme) return create(scope, parent, class, properties, theme) end,
                             On = function(signal, callback) connect(scope, signal, callback) end,
-                            Animate = function(item, duration, goals) animate(scope, item, duration, goals) end,
+                            Animate = function(item, duration, goals, delay) animate(scope, item, duration, goals, delay) end,
                             Theme = self.Theme,
                         })
                     else
-                        local cards = list(scope, visual, 6)
-                        cards.FillDirection = Enum.FillDirection.Vertical
-                        for i, data in ipairs(step.Cards) do
-                            local card = frame(scope, visual, data.Title, "Element")
-                            card.LayoutOrder, card.Size = i, UDim2New(1, 0, 0, 47)
-                            round(scope, card, 8)
-                            local icon = create(scope, card, "ImageLabel", {
-                                BackgroundTransparency = 1, Position = UDim2FromOffset(11, 13), Size = UDim2FromOffset(21, 21),
-                            }, { ImageColor3 = "Accent" })
-                            self:SetIcon(icon, data.Icon)
-                            local name = label(scope, card, data.Title, 13, true)
-                            name.Position, name.Size = UDim2FromOffset(41, 4), UDim2New(1, -47, 0, 17)
-                            local note = label(scope, card, data.Text, 12, false)
-                            note.Position, note.Size = UDim2FromOffset(41, 21), UDim2New(1, -47, 0, 22)
-                            note.TextTransparency = 0.18
-                        end
+                        buildCards(scope, visual, step.Cards)
                     end
                 end
 
-                local last = index == #steps
                 back.Interactable, back.Selectable = index > 1, index > 1
-                back.TextTransparency = index > 1 and 0 or 0.53
-                action.Visible = last and spec.ActionText ~= nil
-                nextButton.Text = last and "Done" or "Next"
+                back.TextTransparency = index > 1 and 0 or 0.5
+                nextButton.Text = index == #steps and "Done" or "Next"
                 nextButton.Name = nextButton.Text
                 indicator.Text = ("Step %d of %d"):format(index, #steps)
                 for i, fill in ipairs(progress) do
                     local size = UDim2New(i <= index and 1 or 0, 0, 1, 0)
-                    if fill.Size ~= size then animate(shell, fill, 0.19, { Size = size }) end
+                    animate(shell, fill, 0.24, { Size = size })
                 end
                 fit()
                 body.CanvasPosition = Vector2.zero
-                page.Position = UDim2FromOffset(initial and 0 or 12 * direction, 0)
-                if not initial then
-                    title.TextTransparency = 0.42
-                    animate(scope, title, 0.2, { TextTransparency = 0 })
-                    animate(scope, page, 0.21, { Position = UDim2FromOffset(0, 0) })
+                animate(scope, page, 0.23, { GroupTransparency = 0, Position = UDim2FromOffset(0, 0) })
+            end
+
+            navigate = function(target)
+                if closed or reason or not window.IsOpen or target < 1 or target > #steps or target == requested then return end
+                requested = target
+                if target == index then
+                    animate(stepScope, page, 0.13, { GroupTransparency = 0, Position = UDim2FromOffset(0, 0) })
+                    return
                 end
-                nextInput = initial and 0 or os.clock() + 0.21
+                local direction = target > index and 1 or -1
+                animate(stepScope, page, 0.095, { GroupTransparency = 1, Position = UDim2FromOffset(-7 * direction, 0) },
+                    nil, function()
+                        if requested == target then render(target, direction) end
+                    end)
             end
 
             self._whatsNew = api
             connect(shell, layer.Destroying, function() destroy(true) end)
-            connect(shell, host:GetPropertyChangedSignal("AbsoluteSize"), fit)
+            connect(shell, layer:GetPropertyChangedSignal("AbsoluteSize"), fit)
             connect(shell, host:GetPropertyChangedSignal("Visible"), function()
                 if not host.Visible then api.Destroy() end
             end)
+            connect(shell, host.Destroying, api.Destroy)
+            connect(shell, holder.Destroying, api.Destroy)
+            connect(shell, holder:GetPropertyChangedSignal("Enabled"), function()
+                if not holder.Enabled then api.Destroy() end
+            end)
+            for _, property in ipairs({ "OnScreenKeyboardVisible", "OnScreenKeyboardPosition", "OnScreenKeyboardSize" }) do
+                connect(shell, UserInputService:GetPropertyChangedSignal(property), fit)
+            end
             connect(shell, UserInputService.InputBegan, function(input)
                 if input.KeyCode == Enum.KeyCode.Escape then exit("dismiss") end
             end)
-            render(1, true)
-            animate(shell, layer, 0.22, { BackgroundTransparency = 0.44 })
-            animate(shell, scale, 0.26, { Scale = 1 })
+            layer.Parent = holder.Parent
+            render(1, 1)
+            animate(shell, panel, 0.24, { GroupTransparency = 0, Position = UDim2New(0.5, 0, 0.5, 0) })
             return api
         end
 
