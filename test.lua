@@ -9340,9 +9340,11 @@ local Library do
                     end
                     
                     NewTween.Tween.Completed:Once(function()
+                        if not Library or Library._unloaded then return end
                         Debounce = false 
                         SettingsItem["Settings"].Instance.Visible = Settings.IsOpen
                         task.wait(0.2)
+                        if not Library or Library._unloaded then return end
                         SettingsItem["Settings"].Instance.Parent = not Settings.IsOpen and Library.UnusedHolder.Instance or Library.Holder.Instance
                     end)
                 end
