@@ -1107,10 +1107,9 @@ local Library do
     Library.Thread = function(self, Function)
         if self._unloaded then return nil end
         local thread = coroutine.create(function()
-            local ok, err = pcall(Function)
+            pcall(Function)
             local index = table.find(self.Threads, coroutine.running())
             if index then table.remove(self.Threads, index) end
-            if not ok then warn(err) end
         end)
         TableInsert(self.Threads, thread)
         coroutine.resume(thread)
@@ -1119,13 +1118,7 @@ local Library do
     
     Library.SafeCall = function(self, Function, ...)
         local Arguements = { ... }
-        local Success, Result = pcall(Function, TableUnpack(Arguements))
-
-        if not Success then
-            warn(Result)
-            return false
-        end
-
+        local Success = pcall(Function, TableUnpack(Arguements))
         return Success
     end
 
@@ -2468,7 +2461,6 @@ local Library do
                     end)
 
                     if Data.Section.IsSettings ~= true then
-                        --print("sus")
                         for Index, Value in Library.OpenFrames do 
                             if Value ~= Colorpicker then
                                 Value:SetOpen(false)
@@ -2480,7 +2472,6 @@ local Library do
                 else
                     paletteInput, updateColor = nil, nil
                     if not Data.Section.IsSettings then
-                        --print("sus2")
                         if Library.OpenFrames[Colorpicker] then 
                             Library.OpenFrames[Colorpicker] = nil
                         end
